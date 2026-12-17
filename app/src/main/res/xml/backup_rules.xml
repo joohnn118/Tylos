@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <exclude domain="database" path="udm.db" />
+    <exclude domain="database" path="udm.db-wal" />
+    <exclude domain="database" path="udm.db-shm" />
+    <exclude domain="database" path="udm.db-journal" />
+    <exclude domain="file" path="transient_credentials/" />
+    <exclude domain="file" path="app_webview/" />
+    <exclude domain="file" path="app_webview_private/" />
+    <exclude domain="file" path="webview_private/" />
+    <exclude domain="file" path="staging/" />
+    <exclude domain="external" path="staging/" />
+</full-backup-content>

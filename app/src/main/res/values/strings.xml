@@ -1,0 +1,908 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Tylos</string>
+
+    <!-- Navigation & Tabs -->
+    <string name="nav_home">Home</string>
+    <string name="nav_downloads">Downloads</string>
+    <string name="nav_browser">Browser</string>
+    <string name="nav_settings">Settings</string>
+    <string name="tab_home">Home</string>
+    <string name="tab_downloads">Downloads</string>
+    <string name="tab_browser">Browser</string>
+    <string name="tab_tools">Tools</string>
+    <string name="tab_files">Files</string>
+    <string name="tab_analytics">Analytics</string>
+    <string name="tab_theme_studio">Theme Studio</string>
+    <string name="tab_settings">Settings</string>
+
+    <!-- Common Actions -->
+    <string name="common_cancel">Cancel</string>
+    <string name="common_close">Close</string>
+    <string name="common_pause">Pause</string>
+    <string name="common_resume">Resume</string>
+    <string name="common_retry">Retry</string>
+    <string name="action_add">Add</string>
+    <string name="action_bulk_add">Bulk Add</string>
+    <string name="action_start">Start</string>
+    <string name="action_review">Review</string>
+    <string name="action_view_all">View all</string>
+    <string name="action_import_txt">Import .txt</string>
+    <string name="action_revalidate">Revalidate</string>
+    <string name="action_restart">Restart</string>
+    <string name="action_refresh_url">Refresh Link</string>
+    <string name="action_discard">Discard</string>
+    <string name="action_copy_link">Copy Link</string>
+    <string name="action_delete">Delete</string>
+    <string name="action_verify_hash">Verify SHA-256</string>
+    <string name="action_use_current_link">Use Current Link</string>
+    <string name="action_bookmark_page">Bookmark</string>
+    <string name="action_clear">Clear</string>
+    <string name="action_auto_fix">Auto-Fix</string>
+    <string name="action_save_apply_theme">Save &amp; Apply Theme</string>
+    <string name="action_apply">Apply</string>
+    <string name="action_reset">Reset</string>
+    <string name="action_save">Save</string>
+    <string name="action_import">Import</string>
+    <string name="action_download">Download</string>
+    <string name="action_dismiss">Dismiss</string>
+
+    <!-- Home -->
+    <string name="home_title">Home</string>
+    <string name="home_quick_capture">Quick Download</string>
+    <string name="home_active_downloads">Active</string>
+    <string name="home_total_speed">Total Speed</string>
+    <string name="home_total_saved">Saved</string>
+    <string name="home_section_recent">Recent Transfers</string>
+    <string name="home_no_downloads">No downloads yet. Paste a link above or use the built-in browser to start.</string>
+    <plurals name="home_active_streams">
+        <item quantity="one">%1$s active stream</item>
+        <item quantity="other">%1$s active streams</item>
+    </plurals>
+    <!-- Recovery Center -->
+    <string name="recovery_center_title">Recovery Center</string>
+    <string name="recovery_center_desc">%1$d transfer(s) need your attention to resume or refresh.</string>
+    <string name="recovery_empty_description">No interrupted or expired transfers require recovery.</string>
+    <string name="recovery_reason_preempted">Paused by system resource limits.</string>
+    <string name="recovery_reason_interrupted">Transfer was interrupted before completion.</string>
+    <string name="recovery_reason_expired">Link or session authorization expired.</string>
+    <string name="recovery_reason_retryable">Temporary network or server error.</string>
+    <string name="recovery_reason_permanent">Server rejected the request or file was not found.</string>
+
+    <!-- Downloads & Categories -->
+    <string name="downloads_title">Downloads</string>
+    <string name="downloads_empty_description">No downloads match the current filter.</string>
+    <string name="downloads_tab_all">All</string>
+    <string name="downloads_tab_active">Active</string>
+    <string name="downloads_tab_queued">Queued</string>
+    <string name="downloads_tab_paused">Paused</string>
+    <string name="downloads_tab_completed">Completed</string>
+    <string name="downloads_tab_failed">Failed</string>
+    <string name="downloads_tab_recovery">Recovery</string>
+    <string name="category_all">All</string>
+    <string name="category_videos">Videos</string>
+    <string name="category_audio">Audio</string>
+    <string name="category_documents">Documents</string>
+    <string name="category_archives">Archives</string>
+    <string name="category_apks">APKs</string>
+    <string name="category_images">Images</string>
+    <string name="category_other">Other</string>
+
+    <!-- Add & Bulk Dialogs -->
+    <string name="add_download_title">New Download</string>
+    <string name="add_allow_http_batch">Allow insecure HTTP links</string>
+    <string name="bulk_parse_summary">Valid links: %1$d • Rejected: %2$d</string>
+    <string name="bulk_expansion_rejected">Invalid or skipped patterns: %1$d</string>
+    <string name="bulk_input_too_long">Input is too large; maximum length is %1$d characters.</string>
+    <string name="hint_enter_url">https://example.com/file.zip</string>
+    <string name="hint_bulk_urls">Paste one URL per line…</string>
+    <string name="hint_search_or_url">Search or enter website URL</string>
+    <string name="hint_search_files">Search completed files…</string>
+    <string name="label_url">URL</string>
+    <string name="label_file_name">File Name</string>
+    <string name="label_attach_session_cookies">Attach browser session cookies</string>
+    <string name="label_connections">Connections</string>
+    <string name="label_speed_limit_kbps">Speed limit (KB/s, optional)</string>
+    <string name="label_expected_sha256">Expected SHA-256 (optional)</string>
+    <string name="warning_duplicate_url">A download with this URL already exists.</string>
+    <string name="warning_insecure_http">Unencrypted HTTP link. Enable override to proceed.</string>
+    <string name="warning_private_download_disk">Private browser session: file will still be saved to disk, while cookies and history stay isolated.</string>
+
+    <!-- Clipboard & Share -->
+    <string name="clipboard_url_detected">Link detected in clipboard</string>
+    <string name="clipboard_detected_title">Link in clipboard</string>
+    <string name="clipboard_label_url">URL</string>
+    <string name="clipboard_label_sha256">SHA-256</string>
+    <string name="clipboard_label_path">Path</string>
+    <string name="clipboard_label_host">Host</string>
+    <string name="clipboard_label_mime">MIME type</string>
+    <string name="share_sentence">%1$s — %2$s</string>
+    <string name="share_sentence_with_size">%1$s (%2$s) — %3$s</string>
+
+    <!-- Browser & Private Window -->
+    <string name="browser_popup_opened_tab">Opened link in a new tab</string>
+    <string name="browser_refresh_mode_banner">Navigate to the download page to capture a refreshed link.</string>
+    <string name="browser_refresh_captured">Refreshed download link captured.</string>
+    <string name="browser_new_tab_title">New Tab</string>
+    <string name="browser_close_tab">Close tab</string>
+    <string name="browser_new_tab">New tab</string>
+    <string name="browser_private_window">Private window</string>
+    <string name="browser_back">Back</string>
+    <string name="browser_forward">Forward</string>
+    <string name="browser_ssl_secure">Secure HTTPS connection</string>
+    <string name="browser_ssl_insecure">Insecure HTTP connection</string>
+    <string name="browser_stop">Stop</string>
+    <string name="browser_reload">Reload</string>
+    <string name="browser_home">Home</string>
+    <string name="browser_bookmarks_and_history">Bookmarks &amp; History</string>
+    <string name="browser_desktop_site">Desktop site</string>
+    <string name="browser_close_all_tabs">Close all tabs</string>
+    <string name="browser_bookmarks">Bookmarks</string>
+    <string name="browser_history">History</string>
+    <string name="private_browser_title">Private Browser</string>
+    <string name="private_browser_banner">Isolated private session — cookies and history are wiped when closed.</string>
+    <string name="private_browser_exit">Close Private Session</string>
+
+    <!-- File Manager & SHA-256 Verification -->
+    <string name="files_title">Completed Files</string>
+    <string name="files_empty_description">Completed downloads will appear here for quick access and verification.</string>
+    <string name="files_banner_title">Choose a Download Folder</string>
+    <string name="files_banner_body">Select a shared folder so your completed files remain accessible outside the app.</string>
+    <string name="files_banner_cta">Select Folder</string>
+    <string name="files_sort_label">Sort:</string>
+    <string name="files_sort_date_desc">Newest</string>
+    <string name="files_sort_name_asc">Name (A–Z)</string>
+    <string name="files_sort_name_desc">Name (Z–A)</string>
+    <string name="files_sort_size_desc">Largest</string>
+    <string name="files_open">Open</string>
+    <string name="files_share">Share</string>
+    <string name="files_delete">Delete file</string>
+    <string name="verify_sha256_calculating">Calculating SHA-256…</string>
+    <string name="verify_sha256_match">SHA-256 verified (copied): %1$s</string>
+    <string name="verify_sha256_mismatch">SHA-256 mismatch! Actual (copied): %1$s</string>
+    <string name="verify_sha256_computed">SHA-256 (copied): %1$s</string>
+    <string name="verify_sha256_missing">File is missing or inaccessible.</string>
+    <string name="verify_sha256_not_completed">Only completed files can be verified.</string>
+
+    <!-- Analytics -->
+    <string name="analytics_total_downloaded">Total Downloaded</string>
+    <string name="analytics_peak_speed">Peak Speed</string>
+    <string name="analytics_avg_speed">Average Speed</string>
+    <string name="analytics_completed_failed">Completed / Failed</string>
+    <string name="analytics_speed_chart_title">Transfer Speed History</string>
+    <string name="analytics_chart_empty">Not enough speed samples yet to render a chart.</string>
+    <string name="analytics_network_split">Data by Network</string>
+    <string name="analytics_event_log">Engine Event Log</string>
+    <string name="analytics_no_events">No transfer events recorded yet.</string>
+    <string name="analytics_log_cleared">Event log cleared.</string>
+    <string name="network_type_wifi">Wi-Fi</string>
+    <string name="network_type_cellular">Mobile Data</string>
+    <string name="network_type_ethernet">Ethernet</string>
+    <string name="network_type_other">Other</string>
+
+    <!-- Theme Studio -->
+    <string name="theme_mode_label">Appearance Mode</string>
+    <string name="theme_accent_picker">Accent &amp; Surface Colors</string>
+    <string name="theme_primary_hex">Primary Hex (#RRGGBB)</string>
+    <string name="theme_bg_hex">Background Hex (#RRGGBB)</string>
+    <string name="theme_text_hex">Primary Text Hex (#RRGGBB)</string>
+    <string name="theme_low_contrast_warning">Low text contrast (&lt; 4.5:1) may reduce readability.</string>
+    <string name="theme_density_label">Layout Density</string>
+    <string name="theme_custom_name">Custom Theme Name</string>
+    <string name="theme_saved_profiles">Saved Profiles</string>
+
+    <!-- Settings & SAF Backup -->
+    <string name="settings_destination_folder">Destination Folder</string>
+    <string name="settings_destination_not_set">App private storage (no external folder chosen)</string>
+    <string name="settings_destination_private_warning">Files saved in private storage are removed if the app is uninstalled.</string>
+    <string name="settings_destination_choose">Choose Folder</string>
+    <string name="settings_destination_not_writable">Selected folder is not writable.</string>
+    <string name="settings_destination_forbidden">Root storage directories cannot be selected. Choose a subfolder.</string>
+    <string name="settings_network_engine">Network &amp; Transfer Engine</string>
+    <string name="settings_wifi_only">Wi-Fi only</string>
+    <string name="settings_allow_http">Allow insecure HTTP by default</string>
+    <string name="settings_clipboard_monitor">Detect copied links in clipboard</string>
+    <string name="settings_max_concurrent">Max concurrent downloads</string>
+    <string name="settings_default_connections">Default connections per file</string>
+    <string name="settings_global_speed_limit">Global speed limit (KB/s)</string>
+    <string name="settings_duplicate_policy">Duplicate File Handling</string>
+    <string name="settings_log_retention_title">Event Log Retention</string>
+    <string name="retention_off">Off</string>
+    <string name="retention_7_days">7 days</string>
+    <string name="retention_30_days">30 days</string>
+    <string name="retention_90_days">90 days</string>
+    <string name="retention_forever">Forever</string>
+    <string name="settings_backup_restore">Backup &amp; Restore (JSON)</string>
+    <string name="backup_security_note">Cookies and encrypted session headers are never exported.</string>
+    <string name="backup_include_query_params">Include URL query tokens in export</string>
+    <string name="backup_export_saf">Export File</string>
+    <string name="backup_import_saf">Import File</string>
+    <string name="backup_paste_json">Inspect or Paste Raw JSON</string>
+    <string name="backup_export_success">Exported %1$d download(s) (%2$d URLs redacted).</string>
+    <string name="backup_export_failed">Export failed: %1$s</string>
+    <string name="backup_import_success">Imported %1$d download(s) and %2$d theme(s) (%3$d duplicate(s) skipped).</string>
+    <string name="backup_import_unsupported_version">Unsupported backup schema version: %1$d.</string>
+    <string name="backup_import_invalid">Invalid backup file: %1$s</string>
+
+    <!-- Language & Calendar -->
+    <string name="settings_language_title">Language</string>
+    <string name="settings_language_description">The app follows the Android per-app language setting.</string>
+    <string name="settings_language_system">System</string>
+    <string name="settings_language_english">English</string>
+    <string name="settings_language_persian">فارسی</string>
+    <string name="settings_calendar_title">Calendar</string>
+    <string name="settings_calendar_auto">Automatic</string>
+    <string name="settings_calendar_gregorian">Gregorian</string>
+    <string name="settings_calendar_jalali">Solar Hijri</string>
+    <!-- Notifications -->
+    <string name="notif_channel_name">File Transfers</string>
+    <string name="notif_preparing">Preparing transfers…</string>
+    <string name="notif_summary_title">%1$d active downloads</string>
+    <string name="notif_pause_all">Pause All</string>
+    <string name="notif_finalizing">Finalizing file…</string>
+    <string name="notif_progress_speed">%1$s · %2$s</string>
+    <string name="notif_action_pause">Pause</string>
+    <string name="notif_action_resume">Resume</string>
+    <string name="notif_action_retry">Retry</string>
+    <string name="notif_action_cancel">Cancel</string>
+    <string name="notif_deferred_title">Scheduled Downloads Ready</string>
+    <string name="notif_deferred_start">Start Now</string>
+
+    <!-- Dates & Relative Time -->
+    <string name="relative_time_just_now">Just now</string>
+    <string name="date_time_pattern">%1$s %2$s</string>
+    <string name="date_long_pattern">%1$s %2$s %3$s</string>
+
+    <plurals name="notif_deferred_body">
+        <item quantity="one">%1$d scheduled download is ready to start.</item>
+        <item quantity="other">%1$d scheduled downloads are ready to start.</item>
+    </plurals>
+
+    <plurals name="duration_hours">
+        <item quantity="one">%1$s hour</item>
+        <item quantity="other">%1$s hours</item>
+    </plurals>
+    <plurals name="duration_minutes">
+        <item quantity="one">%1$s minute</item>
+        <item quantity="other">%1$s minutes</item>
+    </plurals>
+    <plurals name="duration_seconds">
+        <item quantity="one">%1$s second</item>
+        <item quantity="other">%1$s seconds</item>
+    </plurals>
+
+    <plurals name="relative_time_minutes_ago">
+        <item quantity="one">%1$s minute ago</item>
+        <item quantity="other">%1$s minutes ago</item>
+    </plurals>
+    <plurals name="relative_time_hours_ago">
+        <item quantity="one">%1$s hour ago</item>
+        <item quantity="other">%1$s hours ago</item>
+    </plurals>
+    <plurals name="relative_time_days_ago">
+        <item quantity="one">%1$s day ago</item>
+        <item quantity="other">%1$s days ago</item>
+    </plurals>
+
+    <string-array name="gregorian_month_names">
+        <item>January</item><item>February</item><item>March</item>
+        <item>April</item><item>May</item><item>June</item>
+        <item>July</item><item>August</item><item>September</item>
+        <item>October</item><item>November</item><item>December</item>
+    </string-array>
+
+    <string-array name="jalali_month_names">
+        <item>Farvardin</item><item>Ordibehesht</item><item>Khordad</item>
+        <item>Tir</item><item>Mordad</item><item>Shahrivar</item>
+        <item>Mehr</item><item>Aban</item><item>Azar</item>
+        <item>Dey</item><item>Bahman</item><item>Esfand</item>
+    </string-array>
+    <string name="clipboard_link_detected">Link detected in clipboard</string>
+    <string name="browser_private_mode_banner">Isolated private session — cookies and history are wiped when closed.</string>
+    <string name="private_download_folder_selected">Download folder selected</string>
+    <string name="private_download_choose_folder">Choose Folder</string>
+    <string name="private_download_folder_required">Select a shared download folder before downloading.</string>
+
+    <!-- Battery reliability (F34) -->
+    <string name="battery_title">Battery &amp; background reliability</string>
+    <string name="battery_explainer">To finish long downloads while the screen is off, Tylos works best when the system does not restrict it in the background. You choose this in system settings; Tylos never changes it for you.</string>
+    <string name="battery_status_unrestricted">Background activity: unrestricted</string>
+    <string name="battery_status_restricted">Background activity: restricted</string>
+    <string name="battery_badge_ok">OK</string>
+    <string name="battery_badge_action">Action needed</string>
+    <string name="battery_open_settings">Open battery settings</string>
+
+    <!-- OEM guidance (R7) -->
+    <string name="oem_guidance_header">Keep downloads running on your device</string>
+    <string name="oem_open_app_settings">Open app settings</string>
+    <string name="oem_guidance_generic_title">General guidance</string>
+    <string name="oem_guidance_generic_body">If downloads stop when the screen is off, open app settings and allow background activity and unrestricted battery use for Tylos.</string>
+    <string name="oem_guidance_xiaomi_title">Xiaomi / Redmi / POCO (MIUI / HyperOS)</string>
+    <string name="oem_guidance_xiaomi_body">Open app settings, set Battery saver to “No restrictions”, enable Autostart, and lock Tylos in Recents so MIUI does not close it.</string>
+    <string name="oem_guidance_samsung_title">Samsung (One UI)</string>
+    <string name="oem_guidance_samsung_body">In app settings → Battery, choose “Unrestricted”. Then in Device care → Background usage limits, remove Tylos from “Sleeping apps” and “Deep sleeping apps”.</string>
+    <string name="oem_guidance_oppo_title">Oppo / Realme / OnePlus (ColorOS / OxygenOS)</string>
+    <string name="oem_guidance_oppo_body">Open app settings → Battery usage, allow background activity and enable “Allow auto-launch”. Turn off “Sleep standby optimization” for Tylos.</string>
+    <string name="oem_guidance_vivo_title">Vivo / iQOO (Funtouch OS / OriginOS)</string>
+    <string name="oem_guidance_vivo_body">Open app settings, allow “High background power consumption”, enable Autostart, and lock Tylos in Recents.</string>
+    <string name="oem_guidance_huawei_title">Huawei / Honor (EMUI / Magic OS)</string>
+    <string name="oem_guidance_huawei_body">Open app settings → Battery, set “Launch” to Manage manually and enable Auto-launch, Secondary launch and Run in background.</string>
+
+    <!-- Diagnostics (O3) -->
+    <string name="diagnostics_title">Diagnostics</string>
+    <string name="diagnostics_host_type">Active execution host</string>
+    <string name="diagnostics_host_uidt">User-initiated transfer job</string>
+    <string name="diagnostics_host_fgs">Foreground service (data sync)</string>
+    <string name="diagnostics_host_idle">Idle (no active transfer)</string>
+    <string name="diagnostics_quota_estimate">Advisory data-sync budget</string>
+    <string name="diagnostics_quota_value">About %1$s minutes</string>
+    <string name="diagnostics_quota_unknown">Not applicable on this Android version</string>
+    <string name="diagnostics_storage_free">Free storage</string>
+    <string name="diagnostics_storage_total">Total storage</string>
+    <string name="diagnostics_android_version">Android version</string>
+    <string name="diagnostics_manufacturer">Manufacturer</string>
+    <string name="diagnostics_host_worker">Background worker (WorkManager)</string>
+    <string name="status_connecting_probe">Connecting &amp; probing server…</string>
+    <string name="status_verifying_hash">Verifying file integrity (SHA-256)…</string>
+    <string name="status_publishing_file">Saving file to destination…</string>
+    <string name="settings_default_search_engine">Default Browser Search Engine</string>
+
+    <!-- About -->
+    <string name="about_title">About Tylos</string>
+    <string name="about_version">Version %1$s</string>
+    <string name="about_privacy_header">Privacy</string>
+    <string name="about_privacy_body">Tylos downloads only what you ask it to. Activity logs store status codes and error types only — never cookies, tokens, headers, or page content. You control how long logs are kept in Settings.</string>
+    <string name="about_licenses_header">Open-source licences</string>
+    <string name="about_license_vazirmatn">Vazirmatn font — SIL Open Font License 1.1</string>
+    <string name="about_license_okhttp">OkHttp — Apache License 2.0</string>
+    <string name="about_license_androidx">AndroidX &amp; Jetpack Compose — Apache License 2.0</string>
+
+    <string name="status_pausing">Pausing…</string>
+    <string name="status_cancelling">Cancelling…</string>
+
+    <!-- res/values/strings.xml -->
+    <string name="status_queued">Queued</string>
+    <string name="status_active">Active</string>
+    <string name="status_paused">Paused</string>
+    <string name="status_verifying">Verifying</string>
+    <string name="status_publishing">Publishing</string>
+    <string name="status_completed">Completed</string>
+    <string name="status_failed">Failed</string>
+    <string name="status_cancelled">Cancelled</string>
+
+    <string name="duplicate_policy_suffix">Auto Suffix</string>
+    <string name="duplicate_policy_overwrite">Overwrite</string>
+    <string name="duplicate_policy_skip">Skip</string>
+
+    <string name="error_invalid_http_url">Invalid URL: only HTTP and HTTPS links are supported.</string>
+    <string name="bulk_no_valid_links">No valid HTTP/HTTPS links found.</string>
+    <string name="bulk_queued_summary">Queued %1$d • insecure blocked: %2$d • rejected: %3$d</string>
+    <string name="browser_bookmark_saved">Bookmark saved.</string>
+    <string name="browser_bookmark_removed">Bookmark removed.</string>
+    <string name="browser_history_cleared">Browser history cleared.</string>
+    <string name="files_no_app_to_open">No app installed to open this file type.</string>
+    <string name="files_not_accessible">File is no longer accessible.</string>
+    <string name="error_invalid_url">Please enter a valid HTTP or HTTPS URL.</string>
+    <string name="error_no_valid_urls">No valid URLs were found.</string>
+    <string name="bulk_import_summary">Added %1$d downloads (%2$d blocked HTTP, %3$d invalid).</string>
+    <!-- Smart Auto-Renaming & Folder Routing -->
+    <string name="settings_smart_organization">Smart Naming &amp; Folder Routing</string>
+    <string name="settings_folder_routing_title">Auto-route files by category</string>
+    <string name="settings_folder_routing_desc">Automatically save videos, audio, documents, archives, APKs, and images into dedicated subfolders.</string>
+    <string name="settings_folder_routing_preview">Subfolders: %1$s</string>
+    <string name="settings_auto_rename_extract_params">Extract filenames from URL parameters</string>
+    <string name="settings_auto_rename_title">Smart auto-renaming pattern</string>
+    <string name="settings_auto_rename_desc">Apply a custom naming pattern to new downloads (manual names are preserved).</string>
+    <string name="settings_auto_rename_pattern_label">Naming pattern</string>
+    <string name="settings_auto_rename_preview">Preview: %1$s</string>
+    <string name="settings_auto_rename_counter">Next sequence number: %1$s</string>
+    <string name="settings_auto_rename_reset_counter">Reset Counter</string>
+    <string name="settings_auto_rename_saved">Auto-renaming pattern saved.</string>
+    <!-- Data Cap Manager -->
+    <string name="settings_data_cap_title">Data Cap Manager</string>
+    <string name="settings_data_cap_desc">Automatically pause downloads when Wi-Fi or mobile data usage reaches your configured limit.</string>
+    <string name="settings_data_cap_wifi_title">Wi-Fi data cap</string>
+    <string name="settings_data_cap_cellular_title">Mobile data cap</string>
+    <string name="data_cap_limit_mb_label">Limit (MB)</string>
+    <string name="data_cap_reset_usage">Reset Usage</string>
+    <string name="data_cap_saved">Data cap limit updated.</string>
+    <string name="data_cap_usage_reset">Data usage counter reset.</string>
+    <string name="pause_reason_quota_exceeded">Paused: data cap reached for this network.</string>
+    <!-- Smart Scheduler -->
+    <string name="settings_smart_schedule_title">Smart Scheduler</string>
+    <string name="settings_smart_schedule_desc">Automatically start and pause the download queue at exact hours.</string>
+    <string name="settings_smart_schedule_status_open">Active window now (%1$s – %2$s)</string>
+    <string name="settings_smart_schedule_status_waiting">Outside window • next run %1$s – %2$s</string>
+    <string name="settings_smart_schedule_start_time">Start</string>
+    <string name="settings_smart_schedule_end_time">End</string>
+    <string name="settings_smart_schedule_stop_after_queue">Stop automatically when queue finishes</string>
+    <string name="settings_smart_schedule_stop_after_queue_desc">Shut down transfer service and notify as soon as all queued downloads complete.</string>
+    <string name="settings_smart_schedule_exact_alarm_warning">Exact alarm permission is not enabled; schedule timing may be delayed by Android.</string>
+    <string name="settings_smart_schedule_exact_alarm_cta">Allow Exact Alarms</string>
+    <string name="pause_reason_schedule_window">Paused: waiting for scheduled download window.</string>
+    <string name="notif_schedule_queue_done_title">Scheduled queue completed</string>
+    <string name="notif_schedule_queue_done_body">All queued downloads finished and transfers stopped automatically.</string>
+    <!-- Floating Speed Window -->
+    <string name="settings_floating_speed_title">Floating Speed Window</string>
+    <string name="settings_floating_speed_desc">Show a movable floating pill with live download speed and progress over other apps.</string>
+    <string name="settings_floating_speed_permission_note">Requires “Display over other apps” permission.</string>
+    <string name="settings_floating_speed_permission_cta">Grant Overlay Permission</string>
+    <string name="settings_floating_speed_only_active">Show only during active downloads</string>
+    <string name="settings_floating_speed_reset_pos">Reset Floating Window Position</string>
+    <!-- Tylos Browser 2.0 (Step 1) -->
+    <string name="browser_open_tabs_count">Open Tabs (%1$s)</string>
+    <string name="browser_private_short">Private</string>
+    <string name="browser_start_page_title">Tylos Start Page</string>
+    <string name="browser_start_page_subtitle">Search &amp; Quick Access</string>
+    <string name="browser_remove_bookmark">Remove bookmark</string>
+    <string name="browser_find_in_page">Find in page</string>
+    <string name="browser_find_placeholder">Find in page…</string>
+    <string name="browser_force_dark_web">Force dark web pages</string>
+    <string name="browser_move_bar_top">Move address bar to top</string>
+    <string name="browser_move_bar_bottom">Move address bar to bottom</string>
+    <string name="browser_popup_blocked">Blocked unwanted popup</string>
+    <string name="browser_shield_title">Tylos Shield</string>
+    <string name="browser_shield_global_scope">Global protection</string>
+    <string name="browser_shield_blocked_count">%1$s blocked</string>
+    <string name="browser_shield_for_site">Shield for this site</string>
+    <string name="browser_shield_site_active">Ads &amp; trackers are being blocked</string>
+    <string name="browser_shield_site_paused">Paused for this website</string>
+    <string name="browser_shield_level_title">Blocking Level</string>
+    <string name="browser_shield_level_off">Off</string>
+    <string name="browser_shield_level_standard">Standard</string>
+    <string name="browser_shield_level_aggressive">Aggressive</string>
+    <string name="browser_setting_block_popups">Block unwanted popups</string>
+    <string name="browser_setting_force_https">Upgrade HTTP to HTTPS automatically</string>
+    <!-- Tylos Browser 2.0 (Step 2) -->
+    <string name="browser_settings">Browser settings</string>
+    <string name="browser_customize_start_page">Customize start page</string>
+    <string name="browser_customize_short">Customize</string>
+    <string name="browser_start_tagline">Fast browsing with Tylos Shield &amp; smart download capture</string>
+    <string name="browser_paste_and_go">Paste link</string>
+    <string name="browser_clipboard_empty">No valid link found in clipboard.</string>
+    <string name="browser_speed_dial_title">Speed Dial</string>
+    <string name="browser_speed_dial_add">Add site</string>
+    <string name="browser_speed_dial_edit">Edit shortcut</string>
+    <string name="browser_speed_dial_title_label">Site name</string>
+    <string name="browser_speed_dial_url_label">Website URL</string>
+    <string name="browser_speed_dial_hint_long_press">Long-press a tile to edit</string>
+    <string name="browser_live_downloads_title">%1$s active download(s)</string>
+    <string name="browser_live_downloads_tap">Tap to view</string>
+    <string name="browser_bg_section">Background</string>
+    <string name="browser_bg_mode_gradient">Gradient</string>
+    <string name="browser_bg_mode_wallpaper">Photo</string>
+    <string name="browser_bg_mode_solid">Minimal</string>
+    <string name="browser_gradient_oceanic">Oceanic</string>
+    <string name="browser_gradient_aurora">Aurora</string>
+    <string name="browser_gradient_sunset">Sunset</string>
+    <string name="browser_gradient_midnight">Midnight</string>
+    <string name="browser_wallpaper_choose">Choose from Gallery</string>
+    <string name="browser_wallpaper_remove">Remove photo</string>
+    <string name="browser_wallpaper_dim">Dim overlay: %1$s</string>
+    <string name="browser_wallpaper_blur">Blur intensity: %1$s</string>
+    <string name="browser_wallpaper_saved">Start page wallpaper updated.</string>
+    <string name="browser_wallpaper_error">Could not load selected image.</string>
+    <string name="browser_widgets_section">Start Page Widgets</string>
+    <string name="browser_widget_brand">Tylos logo &amp; header</string>
+    <string name="browser_widget_search">Search bar &amp; engine switcher</string>
+    <string name="browser_widget_speed_dial">Speed Dial shortcuts</string>
+    <string name="browser_widget_live_downloads">Live active downloads pill</string>
+    <string name="browser_tab_closed_undo">Tab closed</string>
+    <string name="browser_action_undo">Undo</string>
+    <string name="browser_close_other_tabs">Close other tabs</string>
+    <string name="browser_tabs_swipe_hint">Swipe any tab to close</string>
+    <string name="browser_settings_section_appearance">Appearance &amp; Layout</string>
+    <string name="browser_settings_bar_position">Address bar position</string>
+    <string name="browser_bar_bottom">Bottom</string>
+    <string name="browser_bar_top">Top</string>
+    <string name="browser_settings_section_navigation">Search &amp; Navigation</string>
+    <string name="browser_settings_js">Enable JavaScript</string>
+    <string name="browser_settings_desktop_default">Desktop mode by default</string>
+    <string name="browser_settings_section_privacy">Privacy &amp; Tylos Shield</string>
+    <string name="browser_settings_allowlisted_sites">Allowlisted websites</string>
+    <string name="browser_settings_section_clear_data">Clear Browsing Data</string>
+    <string name="browser_clear_cache">Cached pages &amp; images</string>
+    <string name="browser_clear_cookies">Cookies &amp; site data</string>
+    <string name="browser_clear_history">Browsing history</string>
+    <string name="browser_clear_selected_cta">Clear Selected Data</string>
+    <string name="browser_data_cleared">Selected browser data cleared.</string>
+    <!-- Tylos Browser 3.0 (Step 1) -->
+    <string name="browser_shield_live_active">Shield active • %1$s blocked</string>
+    <string name="browser_shield_live_ready">Shield active • %1$s</string>
+    <string name="browser_shield_live_off">Shield paused</string>
+    <string name="browser_speed_dial_tab_pinned">Pinned</string>
+    <string name="browser_speed_dial_tab_frequent">Most visited</string>
+    <string name="browser_speed_dial_edit_mode">Edit</string>
+    <string name="browser_speed_dial_done_mode">Done</string>
+    <string name="browser_speed_dial_add_short">Add</string>
+    <string name="browser_most_visited_empty">Sites you visit often will appear here automatically.</string>
+    <string name="browser_search_engine_switch">Switch search engine</string>
+    <!-- Tylos Browser 3.0 (Step 2) -->
+    <string name="browser_search_with_engine">Search %1$s for “%2$s”</string>
+    <string name="browser_go_to_address">Go to %1$s</string>
+    <string name="browser_suggestions_recent">Recent &amp; Bookmarks</string>
+    <string name="browser_scroll_to_top">Back to top</string>
+    <string name="browser_shield_total_blocked">Total blocked: %1$s</string>
+    <string name="browser_live_pill_compact">%1$s active • %2$s</string>
+    <!-- Tylos Browser 3.0 (Step 3) -->
+    <string name="browser_tabs_mode_normal">Normal</string>
+    <string name="browser_tabs_mode_private">Private</string>
+    <string name="browser_private_panel_title">Isolated Private Browsing</string>
+    <string name="browser_private_panel_desc">Runs in a separate process. Cookies, cache, form data, and history are permanently wiped the moment you close it.</string>
+    <string name="browser_private_open_new">Open Private Window</string>
+    <string name="browser_private_open_current">Open current page privately</string>
+    <string name="browser_private_start_title">Private Mode</string>
+    <string name="browser_private_start_subtitle">Search privately with DuckDuckGo or enter any URL. Nothing is saved to your browsing history.</string>
+    <string name="browser_private_wipe_short">Wipe</string>
+    <!-- Tylos Browser 3.0 (Step 3 Polish) -->
+    <string name="browser_gradient_indigo">Indigo</string>
+    <string name="browser_gradient_emerald">Emerald</string>
+    <string name="browser_gradient_amethyst">Amethyst</string>
+    <string name="browser_gradient_amber">Amber</string>
+    <string name="browser_gradient_teal">Teal</string>
+    <string name="browser_gradient_crimson">Crimson</string>
+    <string name="browser_solid_default">Theme</string>
+    <string name="browser_solid_amoled">AMOLED</string>
+    <string name="browser_solid_slate">Slate</string>
+    <string name="browser_solid_navy">Navy</string>
+    <string name="browser_solid_carbon">Carbon</string>
+    <string name="browser_bg_custom_color">Custom</string>
+    <string name="browser_bg_custom_color_hex">HEX Color</string>
+    <string name="browser_speed_dial_pin_action">Pin to Speed Dial</string>
+    <string name="browser_speed_dial_pinned_toast">Pinned to Speed Dial.</string>
+    <string name="browser_speed_dial_already_pinned">Already in Speed Dial.</string>
+    <!-- Tylos Browser 3.0 (Step 4 - Power Tools) -->
+    <string name="browser_context_download_turbo">Download with Turbo</string>
+    <string name="browser_context_open_bg_tab">Open in background tab</string>
+    <string name="browser_context_open_new_tab">Open in new tab</string>
+    <string name="browser_context_save_image">Save image</string>
+    <string name="browser_context_copy_clean">Copy clean link</string>
+    <string name="browser_context_share_link">Share link</string>
+    <string name="browser_opened_bg_tab">Opened in background tab</string>
+    <string name="browser_clean_link_copied">Clean link copied to clipboard.</string>
+    <string name="browser_harvester_menu">Extract page links</string>
+    <string name="browser_harvester_title">Page Link Harvester</string>
+    <string name="browser_harvester_subtitle">%1$s link(s) found on this page</string>
+    <string name="browser_harvester_files_only">Downloadable files only</string>
+    <string name="browser_harvester_all_links">All links</string>
+    <string name="browser_harvester_search_hint">Filter links…</string>
+    <string name="browser_harvester_empty">No matching links found on this page.</string>
+    <string name="browser_harvester_send_bulk">Send to Bulk Download (%1$s)</string>
+    <string name="browser_harvester_none_found">No downloadable links found on this page.</string>
+    <string name="browser_reader_mode">Quick Reader</string>
+    <string name="browser_reader_mode_exit">Exit Reader</string>
+    <string name="browser_reader_mode_empty">Not enough article text found on this page.</string>
+    <string name="browser_text_zoom_label">Text size</string>
+    <!-- Tylos Browser 3.0 (Step 5 - Media Playback Notification) -->
+    <string name="browser_media_notif_channel">Browser Media Playback</string>
+    <string name="browser_media_notif_setting">Media playback notification</string>
+    <string name="browser_media_notif_fallback_title">Playing in Tylos Browser</string>
+    <string name="browser_media_action_play">Play</string>
+    <string name="browser_media_action_pause">Pause</string>
+    <string name="browser_media_action_rew">Back 10s</string>
+    <string name="browser_media_action_ff">Forward 10s</string>
+    <string name="browser_media_action_close">Close</string>
+    <!-- Tylos Browser 3.0 (Final Polish) -->
+    <string name="browser_harvester_deselect">Deselect</string>
+    <string name="browser_harvester_filter_title">Filter Links</string>
+    <string name="browser_harvester_filter_scope">Link scope</string>
+    <string name="browser_harvester_filter_format">Exact format</string>
+    <string name="browser_harvester_in_downloads">In downloads</string>
+    <string name="browser_zen_collapse">Collapse bar (Fullscreen)</string>
+    <string name="browser_zen_expand">Expand browser bar</string>
+    <!-- Tylos Browser 3.0 (Patch B - 2-Color Theme Builder) -->
+    <string name="browser_bg_color_top">Top color</string>
+    <string name="browser_bg_color_bottom">Bottom color</string>
+    <string name="browser_bg_swap_colors">Swap colors</string>
+    <!-- Smart Media Grabber & HLS -->
+    <string name="media_grabber_pill_label">Media (%1$s)</string>
+    <string name="media_grabber_title">Detected Media</string>
+    <string name="media_grabber_subtitle">%1$s playable stream(s) or file(s) found on this page</string>
+    <string name="media_grabber_rescan">Rescan</string>
+    <string name="media_grabber_filter_hls">Streams (HLS)</string>
+    <string name="media_grabber_empty">No media matches this filter. Start playing the video and tap Rescan.</string>
+    <string name="media_grabber_hls_auto_merge">HLS stream • auto-merged</string>
+    <string name="media_grabber_size_unknown">Size unknown</string>
+    <string name="media_grabber_link_copied">Media link copied to clipboard.</string>
+
+    <!-- Archive Preview & Extractor -->
+    <string name="archive_preview_title">Archive Preview</string>
+    <string name="archive_inspecting">Reading archive contents…</string>
+    <string name="archive_action_preview_extract">Preview &amp; Extract</string>
+    <string name="archive_action_extract_short">Extract</string>
+    <string name="archive_action_extract_all">Extract All</string>
+    <string name="archive_action_extract_selected">Extract Selected (%1$s)</string>
+    <string name="archive_action_select_all">Select All</string>
+    <string name="archive_action_clear_selection">Clear</string>
+    <string name="archive_action_change_folder">Change</string>
+    <string name="archive_action_use_private_storage">App Storage</string>
+    <string name="archive_search_hint">Search inside archive…</string>
+    <string name="archive_root_label">Root</string>
+    <string name="archive_stats_files">%1$s files</string>
+    <string name="archive_stats_folders">%1$s folders</string>
+    <string name="archive_stats_compressed">Archive: %1$s</string>
+    <string name="archive_stats_uncompressed">Extracted: %1$s</string>
+    <string name="archive_stats_unknown_size">Size unknown</string>
+    <string name="archive_empty_folder">This folder is empty.</string>
+    <string name="archive_empty_search">No files match your search.</string>
+    <string name="archive_empty_archive">This archive contains no extractable files.</string>
+    <string name="archive_encrypted_warning">This archive contains password-protected files and cannot be extracted.</string>
+    <string name="archive_destination_label">Destination</string>
+    <string name="archive_destination_private">App Private Storage</string>
+    <string name="archive_create_subfolder">Create subfolder named after archive</string>
+    <string name="archive_duplicate_policy_label">If file exists</string>
+    <string name="archive_extracting_preparing">Preparing extraction…</string>
+    <string name="archive_extracting_progress">%1$s / %2$s files</string>
+    <string name="archive_extract_done_title">Extraction Complete</string>
+    <string name="archive_extract_done_summary">Extracted %1$s file(s) (%2$s) to %3$s.</string>
+    <string name="archive_extract_done_skipped">Skipped %1$s existing file(s).</string>
+    <string name="archive_extract_cancelled">Extraction cancelled. Partial files were cleaned up.</string>
+    <string name="archive_entry_folder_items">%1$s items</string>
+    <string name="archive_error_unreadable">Archive file is missing or cannot be read.</string>
+    <string name="archive_error_rar_unsupported">RAR archives are not supported yet.</string>
+    <string name="archive_error_unsupported">Unsupported archive format.</string>
+    <string name="archive_error_password_required">Password-protected archives are not supported yet.</string>
+    <string name="archive_error_corrupt">Archive appears corrupted or unreadable.</string>
+    <string name="archive_error_insufficient_space">Not enough free storage space to extract this archive.</string>
+    <string name="archive_error_destination">Destination folder is unavailable or not writable.</string>
+    <string name="archive_error_generic">Could not process this archive.</string>
+    <!-- Torrent & Magnet Engine -->
+    <string name="torrent_preview_title">Torrent Preview</string>
+    <string name="torrent_edit_title">Torrent Files &amp; Controls</string>
+    <string name="torrent_loading_magnet">Fetching torrent metadata from peers…</string>
+    <string name="torrent_loading_file">Reading .torrent file…</string>
+    <string name="torrent_start_without_waiting">Start directly without waiting</string>
+    <string name="torrent_pick_file">.torrent</string>
+    <string name="torrent_filter_chip">Torrents</string>
+    <string name="torrent_badge">Torrent</string>
+    <string name="torrent_files_header">Files (%1$s / %2$s)</string>
+    <string name="torrent_select_all">Select all</string>
+    <string name="torrent_select_none">Clear</string>
+    <string name="torrent_priority_high">High</string>
+    <string name="torrent_priority_normal">Normal</string>
+    <string name="torrent_selected_size">Selected: %1$s</string>
+    <string name="torrent_space_warning">Not enough free space: %1$s available, %2$s required.</string>
+    <string name="torrent_no_files_warning">Select at least one file to download.</string>
+    <string name="torrent_duplicate_warning">This torrent already exists in your downloads.</string>
+    <string name="torrent_add_anyway">Add anyway</string>
+    <string name="torrent_metadata_pending_note">File list will appear as soon as metadata is fetched.</string>
+    <string name="torrent_option_stop_seeding">Stop seeding automatically after download</string>
+    <string name="torrent_option_share_ratio">Share ratio limit: %1$s</string>
+    <string name="torrent_option_share_ratio_unlimited">Unlimited</string>
+    <string name="torrent_option_download_limit">Download limit (KB/s)</string>
+    <string name="torrent_option_upload_limit">Upload limit (KB/s)</string>
+    <string name="torrent_option_wifi_only">Wi-Fi only for this torrent</string>
+    <string name="torrent_option_sequential">Sequential download</string>
+    <string name="torrent_action_start">Start Torrent</string>
+    <string name="torrent_action_save_changes">Save Changes</string>
+    <string name="torrent_action_files_controls">Files &amp; Limits</string>
+    <string name="torrent_action_stop_seeding_now">Stop Seeding &amp; Save</string>
+    <string name="torrent_phase_fetching_metadata">Fetching metadata…</string>
+    <string name="torrent_phase_checking">Checking files…</string>
+    <string name="torrent_phase_seeding">Seeding</string>
+    <string name="torrent_phase_publishing">Saving to destination…</string>
+    <string name="torrent_peers_summary">S: %1$s • P: %2$s</string>
+    <string name="torrent_upload_summary">↑ %1$s (%2$s)</string>
+    <string name="torrent_ratio_summary">Ratio %1$s</string>
+    <string name="torrent_added_banner">Torrent added to queue.</string>
+    <string name="torrent_updated_banner">Torrent settings updated.</string>
+    <string name="torrent_error_invalid_magnet">The magnet link is invalid.</string>
+    <string name="torrent_error_invalid_file">The selected .torrent file is invalid or unreadable.</string>
+    <string name="torrent_error_timeout">Could not fetch metadata in time. You can start directly without waiting.</string>
+    <string name="torrent_error_generic">Could not load torrent details.</string>
+    <string name="settings_torrent_title">Torrent &amp; Magnet Engine</string>
+    <string name="settings_torrent_desc">Controls seeding, speed limits, traffic encryption, and Wi-Fi policy for BitTorrent transfers.</string>
+    <string name="settings_torrent_stop_seeding">Stop seeding automatically on complete</string>
+    <string name="settings_torrent_stop_seeding_desc">Immediately moves finished files from staging to your folder and stops uploading.</string>
+    <string name="settings_torrent_share_ratio">Target share ratio: %1$s</string>
+    <string name="settings_torrent_wifi_only">Torrents on Wi-Fi only</string>
+    <string name="settings_torrent_sequential_default">Sequential download by default</string>
+    <string name="settings_torrent_encryption_title">Traffic encryption</string>
+    <string name="settings_torrent_encryption_prefer">Prefer</string>
+    <string name="settings_torrent_encryption_force">Force</string>
+    <string name="settings_torrent_encryption_disabled">Off</string>
+    <string name="settings_torrent_speed_limits_title">Speed limits (0 = unlimited)</string>
+    <string name="settings_torrent_dl_limit">Download (KB/s)</string>
+    <string name="settings_torrent_ul_limit">Upload (KB/s)</string>
+    <string name="settings_torrent_save_limits">Save speed limits</string>
+    <string name="settings_torrent_max_connections">Max peer connections: %1$s</string>
+    <string name="settings_torrent_saved">Torrent speed limits saved.</string>
+
+    <!-- Modern Downloads UI & Direct Open/Install -->
+    <string name="action_play">Play</string>
+    <string name="action_watch">Watch</string>
+    <string name="action_install">Install</string>
+    <string name="action_open">Open</string>
+    <string name="action_paste">Paste</string>
+    <string name="action_select_all">Select all</string>
+    <string name="action_clear_list">Clear</string>
+    <string name="action_more_options">More options</string>
+    <string name="downloads_selected_count">%1$s selected</string>
+    <string name="downloads_delete_title">Delete Download</string>
+    <string name="downloads_delete_batch_title">Delete %1$s items</string>
+    <string name="downloads_clear_title">Clear %1$s items</string>
+    <string name="downloads_delete_scope_hint">Choose whether to remove only from Tylos list or also delete the saved files from your device.</string>
+    <string name="downloads_delete_list_only">Remove from Tylos list only</string>
+    <string name="downloads_delete_list_only_desc">Keeps downloaded files on your device storage.</string>
+    <string name="downloads_delete_with_files">Also delete files from device</string>
+    <string name="downloads_delete_with_files_desc">Permanently deletes saved files from storage.</string>
+    <string name="downloads_removed_from_list">Removed %1$s item(s) from list.</string>
+    <string name="downloads_deleted_with_files">Deleted %1$s item(s) and their files.</string>
+    <string name="install_permission_required">Allow Tylos to install apps in settings, then tap Install again.</string>
+    <string name="add_advanced_options">Advanced options</string>
+    <string name="add_advanced_summary">%1$s connections</string>
+    <string name="home_subtitle_engine">Multi-stream engine</string>
+    <string name="downloads_search_hint">Search downloads…</string>
+    <string name="downloads_filter_chip">Filter</string>
+    <string name="downloads_filter_sort_title">Filter &amp; Sort</string>
+    <string name="downloads_filter_category">Format &amp; Type</string>
+    <string name="downloads_sort_title">Sort by</string>
+    <string name="downloads_sort_newest">Newest</string>
+    <string name="downloads_sort_oldest">Oldest</string>
+    <string name="downloads_sort_largest">Largest</string>
+    <string name="downloads_sort_name">Name (A–Z)</string>
+    <string name="action_select_range">Select range</string>
+    <string name="home_paste_clipboard">Paste link</string>
+
+    <!-- Phase 2: Batch Queue Controls & Enqueue Modes -->
+    <string name="action_pause_all">Pause all</string>
+    <string name="action_resume_all">Resume all</string>
+    <string name="downloads_filter_status">Status</string>
+    <string name="downloads_queue_bar_active">%1$s active • %2$s</string>
+    <string name="downloads_queue_bar_queued">%1$s queued</string>
+    <string name="downloads_queue_bar_paused">%1$s paused</string>
+    <string name="downloads_queue_bar_scheduled">%1$s scheduled (%2$s – %3$s)</string>
+    <string name="enqueue_mode_label">Start behavior</string>
+    <string name="enqueue_mode_start_now">Start now</string>
+    <string name="enqueue_mode_add_paused">Add paused</string>
+    <string name="enqueue_mode_schedule">Schedule queue</string>
+    <string name="enqueue_action_add_paused">Add Paused</string>
+    <string name="enqueue_action_schedule">Queue for Schedule</string>
+    <string name="downloads_paused_all_banner">Paused %1$s transfer(s).</string>
+    <string name="downloads_resumed_all_banner">Resumed %1$s transfer(s).</string>
+    <string name="bulk_import_paused_summary">Added %1$d paused (%2$d blocked HTTP, %3$d invalid).</string>
+    <string name="bulk_import_scheduled_summary">Queued %1$d for schedule (%2$d blocked HTTP, %3$d invalid).</string>
+    <!-- Phase 4: Technical Transfer Telemetry -->
+    <string name="downloads_meta_streams_range">%1$s streams • Range</string>
+    <string name="downloads_meta_stream_direct">Direct stream</string>
+
+    <!-- Phase 5-A: Schedule Existing Downloads & Quick Scheduler -->
+    <string name="action_schedule">Schedule</string>
+    <string name="action_unschedule">Remove schedule</string>
+    <string name="downloads_scheduled_banner">Scheduled %1$s transfer(s) for %2$s.</string>
+    <string name="downloads_unscheduled_banner">Removed %1$s transfer(s) from schedule.</string>
+    <string name="quick_schedule_sheet_desc">Set the exact download window. Scheduled items start automatically at the next start time.</string>
+    <string name="quick_schedule_enable_toggle">Enable Smart Scheduler</string>
+    <string name="quick_schedule_confirm_with_count">Schedule (%1$s)</string>
+    <string name="quick_schedule_saved_banner">Smart Scheduler saved (%1$s – %2$s).</string>
+    <string name="quick_schedule_disabled_banner">Smart Scheduler turned off.</string>
+    <string name="downloads_missing_parts_hint">Possible missing episode/part numbers: %1$s</string>
+    <string name="download_details_open">Download details</string>
+    <string name="download_details_title">Download details</string>
+    <string name="download_details_name">File name</string>
+    <string name="download_details_save_name">Save name</string>
+    <string name="download_details_copy_url">Copy URL</string>
+    <string name="download_details_copy_final_url">Copy final URL</string>
+    <string name="download_details_url">URL</string>
+    <string name="download_details_update_url">Update URL</string>
+    <string name="download_details_final_url">Final URL</string>
+    <string name="download_details_destination">Destination</string>
+    <string name="download_details_size">Size / progress</string>
+    <string name="download_details_speed">Current speed</string>
+    <string name="download_details_mime">MIME type</string>
+    <string name="download_details_range">Range requests</string>
+    <string name="download_details_supported">Supported</string>
+    <string name="download_details_not_supported">Not supported</string>
+    <string name="download_details_created">Created</string>
+    <string name="download_details_completed">Completed</string>
+    <string name="download_details_error">Error</string>
+    <string name="download_details_pause_reason">Pause reason</string>
+    <string name="download_details_priority">Priority</string>
+    <string name="download_details_priority_high">High</string>
+    <string name="download_details_priority_normal">Normal</string>
+    <string name="download_details_priority_low">Low</string>
+    <string name="download_details_connections">Connections</string>
+    <string name="download_details_speed_limit">Speed limit (KB/s; 0 = unlimited)</string>
+    <string name="download_details_expected_hash">Expected SHA-256</string>
+    <string name="download_details_actual_hash">Actual SHA-256</string>
+    <string name="download_details_segments">Live segments</string>
+    <string name="connections_auto">Auto</string>
+    <string name="settings_retry_attempts">Automatic retry attempts</string>
+    <string name="settings_retry_off">Off</string>
+    <string name="settings_retry_unlimited">Unlimited</string>
+    <string name="settings_retry_attempt_count">%1$d attempts</string>
+    <string name="settings_retry_backoff">Retry backoff base</string>
+    <string name="settings_retry_seconds">%1$d sec</string>
+    <string name="settings_battery_guard_off">Low-battery pause: Off</string>
+    <string name="settings_battery_guard_threshold">Pause active transfers below %1$d%% battery</string>
+    <string name="bulk_range_from">From</string>
+    <string name="bulk_range_to">To</string>
+    <string name="bulk_range_padding">Digits</string>
+    <string name="proxy_title">Native proxy</string>
+    <string name="proxy_off">Off</string>
+    <string name="proxy_system">System</string>
+    <string name="proxy_http">HTTP</string>
+    <string name="proxy_socks5">SOCKS5</string>
+    <string name="proxy_host">Host</string>
+    <string name="proxy_port">Port</string>
+    <string name="proxy_username">Username</string>
+    <string name="proxy_password_optional">Password (optional; leave blank to keep saved password)</string>
+    <string name="proxy_password_label">Password (optional)</string>
+    <string name="proxy_password_saved_hint">Leave blank to keep saved password</string>
+    <string name="proxy_settings_saved">Proxy settings saved.</string>
+    <string name="proxy_unsaved_hint">Tap Save to activate these proxy settings.</string>
+    <string name="proxy_apply_to_browser">Apply proxy to built-in browser</string>
+    <string name="proxy_apply_to_browser_desc">Routes normal and private browser tabs through this proxy. Recommended for IP-locked download links.</string>
+    <string name="proxy_action_test">Test Proxy</string>
+    <string name="proxy_testing">Testing connection…</string>
+    <string name="proxy_test_success">Proxy reachable (%1$s ms)</string>
+    <string name="proxy_test_invalid">Enter a valid host and port (1–65535).</string>
+    <string name="proxy_test_auth_failed">Proxy authentication failed (check username or password).</string>
+    <string name="proxy_test_timeout">Connection timed out. Proxy did not respond.</string>
+    <string name="proxy_test_unreachable">Could not reach proxy host or port.</string>
+    <string name="proxy_test_upstream_error">Proxy connected, but upstream returned HTTP %1$d.</string>
+    <string name="proxy_test_failed">Proxy test failed (%1$s).</string>
+    <string name="proxy_webview_socks5_auth_note">SOCKS5 username/password applies to the download engine only; Android WebView does not support authenticated SOCKS5.</string>
+    <string name="proxy_webview_unsupported_note">This device\'s WebView does not support in-app proxy override; proxy applies to downloads only.</string>
+    <string name="site_profiles_title">Site Profiles</string>
+    <string name="site_profiles_description">Per-domain download policies. Credentials are encrypted before storage.</string>
+    <string name="site_profile_host">Domain (example.com)</string>
+    <string name="site_profile_connections">Connections (0 = Auto)</string>
+    <string name="site_profile_speed_kbps">Speed cap (KB/s)</string>
+    <string name="site_profile_wifi_only">Download only on Wi-Fi</string>
+    <string name="site_profile_bypass_proxy">Bypass proxy for this domain</string>
+    <string name="site_profile_user_agent">User-Agent (optional)</string>
+    <string name="site_profile_referer">Referer (optional)</string>
+    <string name="site_profile_auth_username">Auth username (optional)</string>
+    <string name="site_profile_auth_password">Auth password (optional)</string>
+    <string name="site_profile_save">Save site profile</string>
+    <string name="site_profile_saved">Site profile saved.</string>
+    <string name="site_profile_invalid_host">Enter a valid domain name for this profile.</string>
+    <string name="quick_tile_downloads">Tylos downloads</string>
+    <string name="pause_reason_user">Paused by user.</string>
+    <string name="pause_reason_system">Paused by system.</string>
+    <string name="pause_reason_network">Paused: waiting for an allowed network.</string>
+    <string name="pause_reason_battery">Paused: battery is below the configured limit.</string>
+    <string name="download_details_name_saved">File name updated.</string>
+    <string name="download_details_url_updated">Download link updated.</string>
+    <string name="download_details_http_not_allowed">Insecure HTTP is disabled for this download.</string>
+    <string name="settings_speed_limit_saved">Global speed limit updated.</string>
+    <string name="settings_group_storage">Storage &amp; Organization</string>
+    <string name="settings_group_network">Network, Proxy &amp; Site Profiles</string>
+    <string name="settings_group_automation">Automation, Schedule &amp; Limits</string>
+    <string name="settings_group_automation_idle">All automations off</string>
+    <string name="settings_group_torrent">Torrent &amp; Magnet</string>
+    <string name="settings_group_general">General, Backup &amp; Diagnostics</string>
+    <string name="settings_profiles_count_short">%1$s profiles</string>
+    <string name="theme_studio_tab_presets">Presets</string>
+    <string name="theme_studio_tab_colors">Colors</string>
+    <string name="theme_studio_tab_style">Style &amp; Font</string>
+    <string name="download_details_transfer_controls">Transfer controls</string>
+    <string name="downloads_sort_queue_order">Queue order</string>
+    <string name="action_move_up">Move up in queue</string>
+    <string name="action_move_down">Move down in queue</string>
+    <string name="settings_destination_default_public">Download/Tylos (Default)</string>
+    <string name="settings_destination_default_public_note">No custom folder selected — files are saved to the public Download/Tylos folder.</string>
+    <string name="tab_preferences">General</string>
+    <string name="settings_smart_guards_title">Smart Guards &amp; Capture</string>
+    <string name="settings_battery_guard_short">Battery guard</string>
+    <string name="settings_clipboard_short">Clipboard</string>
+    <string name="settings_clean_exit_title">Clean Exit after downloads</string>
+    <string name="settings_clean_exit_desc">Automatically close Tylos once all downloads finish while running in the background or with the screen off.</string>
+    <string name="settings_clean_exit_short">Clean Exit</string>
+    <string name="notif_clean_exit_title">Downloads completed</string>
+    <string name="notif_clean_exit_body">All transfers finished and Tylos closed automatically (Clean Exit).</string>
+    <string name="settings_duplicate_option_suffix">Auto-rename</string>
+    <string name="settings_duplicate_option_overwrite">Overwrite</string>
+    <string name="settings_duplicate_option_skip">Skip</string>
+    <string name="about_app_license_header">License</string>
+    <string name="about_app_license_body">Tylos — GNU General Public License v3.0 (GPL-3.0)</string>
+    <string name="about_license_libtorrent">libtorrent4j — BSD 3-Clause License</string>
+    <string name="about_license_commons_compress">Apache Commons Compress — Apache License 2.0</string>
+    <string name="about_license_xz">Tukaani XZ for Java — Public Domain</string>
+    <string name="about_license_hilt">Dagger Hilt — Apache License 2.0</string>
+    <string name="torrent_vpn_hint">Active VPN detected. If peers fail to connect, try a P2P-friendly server, Split Tunneling, or Tylos\'s built-in SOCKS5 proxy.</string>
+    <string name="private_handoff_duplicate">Download added as paused in Tylos (duplicate link).</string>
+    <string name="private_handoff_success">Download handed off to Tylos.</string>
+    <string name="private_handoff_failed">Could not hand off download (%1$s).</string>
+</resources>

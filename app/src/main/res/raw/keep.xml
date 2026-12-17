@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools"
+    tools:keep="
+        @array/jalali_month_names,
+        @array/gregorian_month_names,
+        @plurals/duration_hours,
+        @plurals/duration_minutes,
+        @plurals/duration_seconds,
+        @plurals/relative_time_minutes_ago,
+        @plurals/relative_time_hours_ago,
+        @plurals/relative_time_days_ago,
+        @string/retention_*,
+        @string/analytics_*,
+        @string/oem_guidance_*,
+        @string/diagnostics_*,
+        @string/battery_*"
+    tools:discard="" />

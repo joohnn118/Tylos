@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <files-path
+        name="private_completed"
+        path="completed/" />
+
+    <files-path
+        name="private_staging"
+        path="staging/" />
+
+    <files-path
+        name="exports"
+        path="exports/" />
+
+    <cache-path
+        name="apk_install"
+        path="apk_install/" />
+</paths>
