@@ -2,7 +2,6 @@
 <resources>
     <string name="app_name">Tylos</string>
 
-    <!-- Navigation & Tabs -->
     <string name="nav_home">خانه</string>
     <string name="nav_downloads">دانلودها</string>
     <string name="nav_browser">مرورگر</string>
@@ -16,7 +15,6 @@
     <string name="tab_theme_studio">استودیو پوسته</string>
     <string name="tab_settings">تنظیمات</string>
 
-    <!-- Common Actions -->
     <string name="common_cancel">لغو</string>
     <string name="common_close">بستن</string>
     <string name="common_pause">توقف</string>
@@ -47,7 +45,6 @@
     <string name="action_download">دانلود</string>
     <string name="action_dismiss">بستن</string>
 
-    <!-- Home -->
     <string name="home_title">خانه</string>
     <string name="home_quick_capture">دانلود سریع</string>
     <string name="home_active_downloads">فعال</string>
@@ -59,7 +56,7 @@
         <item quantity="one">%1$s جریان فعال</item>
         <item quantity="other">%1$s جریان فعال</item>
     </plurals>
-    <!-- Recovery Center -->
+
     <string name="recovery_center_title">مرکز بازیابی</string>
     <string name="recovery_center_desc">%1$d انتقال برای ادامه یا تازه‌سازی لینک نیاز به بررسی شما دارد.</string>
     <string name="recovery_empty_description">هیچ انتقال متوقف‌شده یا منقضی‌شده‌ای برای بازیابی وجود ندارد.</string>
@@ -69,7 +66,6 @@
     <string name="recovery_reason_retryable">خطای موقت شبکه یا سرور رخ داده است.</string>
     <string name="recovery_reason_permanent">سرور درخواست را رد کرد یا فایل یافت نشد.</string>
 
-    <!-- Downloads & Categories -->
     <string name="downloads_title">دانلودها</string>
     <string name="downloads_empty_description">دانلودی مطابق با فیلتر فعلی یافت نشد.</string>
     <string name="downloads_tab_all">همه</string>
@@ -88,7 +84,6 @@
     <string name="category_images">تصاویر</string>
     <string name="category_other">سایر</string>
 
-    <!-- Add & Bulk Dialogs -->
     <string name="add_download_title">دانلود جدید</string>
     <string name="add_allow_http_batch">اجازه به لینک‌های ناامن HTTP</string>
     <string name="bulk_parse_summary">لینک‌های معتبر: %1$d • ردشده: %2$d</string>
@@ -108,7 +103,6 @@
     <string name="warning_insecure_http">لینک رمزنگاری‌نشده HTTP. برای ادامه گزینه مجوز را فعال کنید.</string>
     <string name="warning_private_download_disk">نشست مرورگر ناشناس: فایل همچنان روی حافظه ذخیره می‌شود، اما کوکی‌ها و تاریخچه ایزوله می‌مانند.</string>
 
-    <!-- Clipboard & Share -->
     <string name="clipboard_url_detected">لینک در کلیپ‌بورد شناسایی شد</string>
     <string name="clipboard_detected_title">لینک در کلیپ‌بورد</string>
     <string name="clipboard_label_url">نشانی</string>
@@ -119,7 +113,6 @@
     <string name="share_sentence">%1$s — %2$s</string>
     <string name="share_sentence_with_size">%1$s (%2$s) — %3$s</string>
 
-    <!-- Browser & Private Window -->
     <string name="browser_popup_opened_tab">لینک در زبانه جدید باز شد</string>
     <string name="browser_refresh_mode_banner">به صفحه دانلود بروید تا لینک تازه دریافت شود.</string>
     <string name="browser_refresh_captured">لینک تازه‌سازی‌شده دریافت شد.</string>
@@ -143,7 +136,6 @@
     <string name="private_browser_banner">نشست ناشناس ایزوله — کوکی‌ها و تاریخچه پس از بستن پنجره پاک می‌شوند.</string>
     <string name="private_browser_exit">بستن نشست ناشناس</string>
 
-    <!-- File Manager & SHA-256 Verification -->
     <string name="files_title">فایل‌های تکمیل‌شده</string>
     <string name="files_empty_description">فایل‌های دانلودشده برای دسترسی سریع و بررسی اصالت در اینجا نمایش داده می‌شوند.</string>
     <string name="files_banner_title">انتخاب پوشه دانلود</string>
@@ -164,7 +156,6 @@
     <string name="verify_sha256_missing">فایل یافت نشد یا در دسترس نیست.</string>
     <string name="verify_sha256_not_completed">فقط فایل‌های تکمیل‌شده قابل بررسی هستند.</string>
 
-    <!-- Analytics -->
     <string name="analytics_total_downloaded">حجم کل دانلود</string>
     <string name="analytics_peak_speed">بیشترین سرعت</string>
     <string name="analytics_avg_speed">میانگین سرعت</string>
@@ -180,7 +171,6 @@
     <string name="network_type_ethernet">شبکه سیمی</string>
     <string name="network_type_other">سایر</string>
 
-    <!-- Theme Studio -->
     <string name="theme_mode_label">حالت نمایش</string>
     <string name="theme_accent_picker">رنگ‌های اصلی و پس‌زمینه</string>
     <string name="theme_primary_hex">کد رنگ اصلی (#RRGGBB)</string>
@@ -191,7 +181,6 @@
     <string name="theme_custom_name">نام پوسته سفارشی</string>
     <string name="theme_saved_profiles">پوسته‌های ذخیره‌شده</string>
 
-    <!-- Settings & SAF Backup -->
     <string name="settings_destination_folder">پوشه مقصد دانلودها</string>
     <string name="settings_destination_not_set">حافظه خصوصی برنامه (پوشه خارجی انتخاب نشده)</string>
     <string name="settings_destination_private_warning">فایل‌های ذخیره‌شده در حافظه خصوصی با حذف برنامه پاک می‌شوند.</string>
@@ -224,7 +213,6 @@
     <string name="backup_import_unsupported_version">نسخه فایل پشتیبان پشتیبانی نمی‌شود: %1$d.</string>
     <string name="backup_import_invalid">فایل پشتیبان نامعتبر است: %1$s</string>
 
-    <!-- Language & Calendar -->
     <string name="settings_language_title">زبان</string>
     <string name="settings_language_description">برنامه از تنظیم زبان اختصاصی اندروید برای این برنامه پیروی می‌کند.</string>
     <string name="settings_language_system">سیستم</string>
@@ -235,7 +223,6 @@
     <string name="settings_calendar_gregorian">میلادی</string>
     <string name="settings_calendar_jalali">فارسی (خورشیدی)</string>
 
-    <!-- Notifications -->
     <string name="notif_channel_name">انتقال فایل‌ها</string>
     <string name="notif_preparing">در حال آماده‌سازی انتقال‌ها…</string>
     <string name="notif_summary_title">%1$d دانلود فعال</string>
@@ -249,7 +236,6 @@
     <string name="notif_deferred_title">دانلودهای زمان‌بندی‌شده آماده است</string>
     <string name="notif_deferred_start">شروع فوری</string>
 
-    <!-- Dates & Relative Time -->
     <string name="relative_time_just_now">همین حالا</string>
     <string name="date_time_pattern">%1$s %2$s</string>
     <string name="date_long_pattern">%1$s %2$s %3$s</string>
@@ -304,7 +290,6 @@
     <string name="private_download_choose_folder">انتخاب پوشه</string>
     <string name="private_download_folder_required">پیش از دانلود، یک پوشه اشتراکی انتخاب کنید.</string>
 
-    <!-- Battery reliability -->
     <string name="battery_title">باتری و پایداری پس‌زمینه</string>
     <string name="battery_explainer">برای تکمیل دانلودهای طولانی هنگام خاموش بودن صفحه، بهتر است سیستم فعالیت پس‌زمینهٔ Tylos را محدود نکند. این گزینه را در تنظیمات سیستم خودتان انتخاب می‌کنید؛ Tylos هرگز آن را به‌جای شما تغییر نمی‌دهد.</string>
     <string name="battery_status_unrestricted">فعالیت پس‌زمینه: بدون محدودیت</string>
@@ -313,7 +298,6 @@
     <string name="battery_badge_action">نیاز به اقدام</string>
     <string name="battery_open_settings">باز کردن تنظیمات باتری</string>
 
-    <!-- OEM guidance (R7) -->
     <string name="oem_guidance_header">دانلودها را روی دستگاه خود فعال نگه دارید</string>
     <string name="oem_open_app_settings">باز کردن تنظیمات برنامه</string>
     <string name="oem_guidance_generic_title">راهنمای عمومی</string>
@@ -329,7 +313,6 @@
     <string name="oem_guidance_huawei_title">هواوی / آنر (EMUI / Magic OS)</string>
     <string name="oem_guidance_huawei_body">تنظیمات برنامه ← باتری را باز کنید، «راه‌اندازی» را روی مدیریت دستی بگذارید و اجرای خودکار، اجرای ثانویه و اجرا در پس‌زمینه را فعال کنید.</string>
 
-    <!-- Diagnostics -->
     <string name="diagnostics_title">عیب‌یابی</string>
     <string name="diagnostics_host_type">میزبان اجرای فعال</string>
     <string name="diagnostics_host_uidt">کار انتقال آغازشده توسط کاربر</string>
@@ -347,7 +330,6 @@
     <string name="status_verifying_hash">در حال بررسی سلامت فایل (SHA-256)…</string>
     <string name="status_publishing_file">در حال ذخیره نهایی در حافظه…</string>
     <string name="settings_default_search_engine">موتور جست‌وجوی پیش‌فرض مرورگر</string>
-    <!-- About -->
     <string name="about_title">دربارهٔ Tylos</string>
     <string name="about_version">نسخهٔ %1$s</string>
     <string name="about_privacy_header">حریم خصوصی</string>
@@ -383,7 +365,6 @@
     <string name="error_invalid_url">لطفاً یک نشانی معتبر HTTP یا HTTPS وارد کنید.</string>
     <string name="error_no_valid_urls">هیچ نشانی معتبری پیدا نشد.</string>
     <string name="bulk_import_summary">%1$d دانلود اضافه شد (%2$d لینک HTTP مسدود شد، %3$d نامعتبر).</string>
-    <!-- Smart Auto-Renaming & Folder Routing -->
     <string name="settings_smart_organization">نام‌گذاری و پوشه‌بندی هوشمند</string>
     <string name="settings_folder_routing_title">پوشه‌بندی خودکار بر اساس نوع فایل</string>
     <string name="settings_folder_routing_desc">ذخیره خودکار ویدیو، صوت، سند، فایل فشرده، برنامه و تصویر در زیرپوشه اختصاصی.</string>
@@ -396,7 +377,6 @@
     <string name="settings_auto_rename_counter">شمارنده بعدی: %1$s</string>
     <string name="settings_auto_rename_reset_counter">بازنشانی شمارنده</string>
     <string name="settings_auto_rename_saved">الگوی نام‌گذاری ذخیره شد.</string>
-    <!-- Data Cap Manager -->
     <string name="settings_data_cap_title">مدیریت سقف مصرف حجم</string>
     <string name="settings_data_cap_desc">توقف خودکار دانلودها به محض رسیدن مصرف Wi-Fi یا اینترنت همراه به سقف تعیین‌شده.</string>
     <string name="settings_data_cap_wifi_title">سقف مصرف Wi-Fi</string>
@@ -406,7 +386,6 @@
     <string name="data_cap_saved">سقف مصرف ذخیره شد.</string>
     <string name="data_cap_usage_reset">شمارنده مصرف حجم صفر شد.</string>
     <string name="pause_reason_quota_exceeded">متوقف‌شده: سقف مصرف حجم این شبکه تکمیل شده است.</string>
-    <!-- Smart Scheduler -->
     <string name="settings_smart_schedule_title">زمان‌بندی هوشمند</string>
     <string name="settings_smart_schedule_desc">شروع و توقف خودکار صف دانلود در ساعت دقیق.</string>
     <string name="settings_smart_schedule_status_open">بازه فعال است (%1$s تا %2$s)</string>
@@ -420,14 +399,12 @@
     <string name="pause_reason_schedule_window">متوقف‌شده: در انتظار ساعت شروع زمان‌بندی.</string>
     <string name="notif_schedule_queue_done_title">صف زمان‌بندی تکمیل شد</string>
     <string name="notif_schedule_queue_done_body">تمام دانلودهای صف به پایان رسیدند و سرویس به‌صورت خودکار متوقف شد.</string>
-    <!-- Floating Speed Window -->
     <string name="settings_floating_speed_title">پنجره شناور سرعت</string>
     <string name="settings_floating_speed_desc">نمایش ویجت شناور و قابل جابه‌جایی روی صفحه برای مشاهده لحظه‌ای سرعت و پیشرفت هنگام کار با سایر برنامه‌ها.</string>
     <string name="settings_floating_speed_permission_note">نیازمند مجوز «نمایش روی برنامه‌های دیگر» در تنظیمات اندروید است.</string>
     <string name="settings_floating_speed_permission_cta">اعطای مجوز نمایش شناور</string>
     <string name="settings_floating_speed_only_active">نمایش فقط هنگام دانلود فعال</string>
     <string name="settings_floating_speed_reset_pos">بازنشانی موقعیت پنجره شناور</string>
-    <!-- Browser Core -->
     <string name="browser_open_tabs_count">زبانه‌های باز (%1$s)</string>
     <string name="browser_private_short">ناشناس</string>
     <string name="browser_start_page_title">صفحه شروع Tylos</string>
@@ -451,7 +428,6 @@
     <string name="browser_shield_level_aggressive">سخت‌گیرانه</string>
     <string name="browser_setting_block_popups">مسدودسازی پاپ‌آپ‌های ناخواسته</string>
     <string name="browser_setting_force_https">ارتقای خودکار HTTP به HTTPS</string>
-    <!-- Browser Tabs & Navigation -->
     <string name="browser_settings">تنظیمات مرورگر</string>
     <string name="browser_customize_start_page">شخصی‌سازی صفحه شروع</string>
     <string name="browser_customize_short">شخصی‌سازی</string>
@@ -504,7 +480,6 @@
     <string name="browser_clear_history">تاریخچه مرورگر</string>
     <string name="browser_clear_selected_cta">پاک‌سازی موارد انتخاب‌شده</string>
     <string name="browser_data_cleared">داده‌های انتخاب‌شده مرورگر پاک شدند.</string>
-    <!-- Browser Start Page -->
     <string name="browser_shield_live_active">سپر فعال • %1$s مسدودشده</string>
     <string name="browser_shield_live_ready">سپر فعال • %1$s</string>
     <string name="browser_shield_live_off">سپر خاموش است</string>
@@ -515,14 +490,12 @@
     <string name="browser_speed_dial_add_short">افزودن</string>
     <string name="browser_most_visited_empty">سایت‌هایی که بیشتر بازدید می‌کنید به‌طور خودکار اینجا نمایش داده می‌شوند.</string>
     <string name="browser_search_engine_switch">تغییر موتور جست‌وجو</string>
-    <!-- Browser Appearance -->
     <string name="browser_search_with_engine">جست‌وجو در %1$s: «%2$s»</string>
     <string name="browser_go_to_address">رفتن به %1$s</string>
     <string name="browser_suggestions_recent">نشانک‌ها و بازدیدهای اخیر</string>
     <string name="browser_scroll_to_top">بازگشت به بالا</string>
     <string name="browser_shield_total_blocked">کل مسدودشده‌ها: %1$s</string>
     <string name="browser_live_pill_compact">%1$s فعال • %2$s</string>
-    <!-- Browser Privacy & Controls -->
     <string name="browser_tabs_mode_normal">عادی</string>
     <string name="browser_tabs_mode_private">ناشناس</string>
     <string name="browser_private_panel_title">مرور ناشناس ایزوله</string>
@@ -532,7 +505,6 @@
     <string name="browser_private_start_title">حالت ناشناس</string>
     <string name="browser_private_start_subtitle">با DuckDuckGo به‌صورت ناشناس جست‌وجو کنید یا نشانی وارد کنید؛ هیچ موردی در تاریخچه ذخیره نمی‌شود.</string>
     <string name="browser_private_wipe_short">پاک‌سازی</string>
-    <!-- Browser Settings -->
     <string name="browser_gradient_indigo">نیلی</string>
     <string name="browser_gradient_emerald">زمردی</string>
     <string name="browser_gradient_amethyst">یاقوتی</string>
@@ -549,7 +521,6 @@
     <string name="browser_speed_dial_pin_action">پین در دسترسی سریع</string>
     <string name="browser_speed_dial_pinned_toast">به دسترسی سریع پین شد.</string>
     <string name="browser_speed_dial_already_pinned">از قبل در دسترسی سریع وجود دارد.</string>
-    <!-- Browser Power Tools -->
     <string name="browser_context_download_turbo">دانلود فوری با توربو</string>
     <string name="browser_context_open_bg_tab">باز کردن در زبانه پس‌زمینه</string>
     <string name="browser_context_open_new_tab">باز کردن در زبانه جدید</string>
@@ -571,7 +542,6 @@
     <string name="browser_reader_mode_exit">خروج از حالت مطالعه</string>
     <string name="browser_reader_mode_empty">متن مقاله‌ای کافی در این صفحه پیدا نشد.</string>
     <string name="browser_text_zoom_label">اندازه متن</string>
-    <!-- Browser Media Playback Notification -->
     <string name="browser_media_notif_channel">پخش رسانه مرورگر</string>
     <string name="browser_media_notif_setting">کنترل پخش رسانه در اعلان</string>
     <string name="browser_media_notif_fallback_title">در حال پخش در مرورگر Tylos</string>
@@ -580,7 +550,6 @@
     <string name="browser_media_action_rew">۱۰ ثانیه عقب</string>
     <string name="browser_media_action_ff">۱۰ ثانیه جلو</string>
     <string name="browser_media_action_close">بستن</string>
-    <!-- Tylos Browser 3.0 (Final Polish) -->
     <string name="browser_harvester_deselect">لغو انتخاب</string>
     <string name="browser_harvester_filter_title">فیلتر لینک‌ها</string>
     <string name="browser_harvester_filter_scope">محدوده لینک‌ها</string>
@@ -588,11 +557,9 @@
     <string name="browser_harvester_in_downloads">موجود در دانلودها</string>
     <string name="browser_zen_collapse">جمع کردن نوار (تمام‌صفحه)</string>
     <string name="browser_zen_expand">باز کردن نوار مرورگر</string>
-    <!-- Tylos Browser 3.0 (Patch B - 2-Color Theme Builder) -->
     <string name="browser_bg_color_top">رنگ بالا</string>
     <string name="browser_bg_color_bottom">رنگ پایین</string>
     <string name="browser_bg_swap_colors">جابه‌جایی رنگ‌ها</string>
-    <!-- Smart Media Grabber & HLS -->
     <string name="media_grabber_pill_label">رسانه (%1$s)</string>
     <string name="media_grabber_title">رسانه‌های شناسایی‌شده</string>
     <string name="media_grabber_subtitle">%1$s فایل یا استریم قابل دانلود در این صفحه پیدا شد</string>
@@ -603,7 +570,6 @@
     <string name="media_grabber_size_unknown">حجم نامشخص</string>
     <string name="media_grabber_link_copied">لینک رسانه در کلیپ‌بورد کپی شد.</string>
 
-    <!-- Archive Preview & Extractor -->
     <string name="archive_preview_title">پیش‌نمایش آرشیو</string>
     <string name="archive_inspecting">در حال خواندن محتویات آرشیو…</string>
     <string name="archive_action_preview_extract">پیش‌نمایش و استخراج</string>
@@ -645,7 +611,6 @@
     <string name="archive_error_destination">پوشهٔ مقصد در دسترس نیست یا امکان نوشتن در آن وجود ندارد.</string>
     <string name="archive_error_generic">پردازش این آرشیو انجام نشد.</string>
 
-    <!-- Torrent & Magnet Engine -->
     <string name="torrent_preview_title">پیش‌نمایش تورنت</string>
     <string name="torrent_edit_title">فایل‌ها و کنترل تورنت</string>
     <string name="torrent_loading_magnet">در حال دریافت اطلاعات تورنت از همتایان…</string>
@@ -707,7 +672,6 @@
     <string name="settings_torrent_max_connections">حداکثر اتصال به همتایان: %1$s</string>
     <string name="settings_torrent_saved">محدودیت سرعت تورنت ذخیره شد.</string>
 
-    <!-- Modern Downloads UI & Direct Open/Install -->
     <string name="action_play">پخش</string>
     <string name="action_watch">تماشا</string>
     <string name="action_install">نصب</string>
@@ -743,7 +707,6 @@
     <string name="action_select_range">انتخاب بازه</string>
     <string name="home_paste_clipboard">چسباندن لینک</string>
 
-    <!-- Batch Queue Controls & Enqueue Modes -->
     <string name="action_pause_all">توقف همه</string>
     <string name="action_resume_all">ادامه همه</string>
     <string name="downloads_filter_status">وضعیت</string>
@@ -761,11 +724,10 @@
     <string name="downloads_resumed_all_banner">%1$s دانلود ادامه یافت.</string>
     <string name="bulk_import_paused_summary">%1$d دانلود در حالت متوقف اضافه شد (%2$d لینک HTTP مسدود، %3$d نامعتبر).</string>
     <string name="bulk_import_scheduled_summary">%1$d دانلود در صف زمان‌بند ثبت شد (%2$d لینک HTTP مسدود، %3$d نامعتبر).</string>
-    <!-- Technical Transfer Telemetry -->
+
     <string name="downloads_meta_streams_range">%1$s جریان • چندبخشی</string>
     <string name="downloads_meta_stream_direct">جریان مستقیم</string>
 
-    <!-- Schedule Existing Downloads & Quick Scheduler -->
     <string name="action_schedule">زمان‌دار کردن</string>
     <string name="action_unschedule">لغو زمان‌بندی</string>
     <string name="downloads_scheduled_banner">%1$s دانلود برای ساعت %2$s زمان‌بندی شد.</string>
