@@ -878,7 +878,7 @@ fun TylosBrowserScreen(
         }
     }
     Column(modifier = Modifier.fillMaxSize()) {
-        // Expired URL refresh banner (F26 / F47 — preserved contract)
+        // Expired URL refresh banner
         if (refreshTargetId != null) {
             Surface(color = MaterialTheme.colorScheme.tertiaryContainer) {
                 Row(

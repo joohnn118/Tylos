@@ -40,7 +40,7 @@ class EventLogWriter @Inject constructor(
     ) {
         if (settings.settings.first().logRetentionPolicy == LogRetentionPolicy.OFF) return
 
-        // F33 guard: refuse anything containing query params, tokens, or credentials.
+        // Guard: refuse anything containing query params, tokens, or credentials.
         if (hostPath != null && (hostPath.contains('?') || hostPath.contains('=') || hostPath.contains('#'))) {
             RedactingLogger.w(TAG, "EventLogWriter refused hostPath containing query/token chars")
             return

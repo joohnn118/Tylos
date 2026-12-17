@@ -1,4 +1,4 @@
-﻿package com.udm.ui
+package com.udm.ui
 
 import android.content.ActivityNotFoundException
 import android.content.Context
@@ -300,7 +300,7 @@ class TylosViewModel @Inject constructor(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
 
     val torrentLiveStates: StateFlow<TorrentLiveMap> = torrentSessionManager.liveStates
-    // Analytics & Speed Chart (F6, F33, F46)
+    // Analytics & Speed Chart
     val totalCompletedBytes: StateFlow<Long> = downloadDao.observeTotalCompletedBytes()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0L)
 
@@ -1403,7 +1403,7 @@ class TylosViewModel @Inject constructor(
         }
         null
     }
-    // Background SHA-256 Verification (O1) with raw ASCII clipboard copy & Bidi display
+    // Background SHA-256 Verification with raw ASCII clipboard copy & Bidi display
     fun verifyFileSha256(item: DownloadEntity) {
         viewModelScope.launch {
             _statusBanner.value = context.getString(R.string.verify_sha256_calculating)
@@ -1739,7 +1739,7 @@ class TylosViewModel @Inject constructor(
         settingsDataStore.setTorrentSequentialDownloadDefault(enabled)
     }
 
-    // Per-app language delegated strictly to LocaleController (F36)
+    // Per-app language delegated strictly to LocaleController
     fun setLanguage(language: LocaleController.Language) {
         localeController.setLanguage(language)
     }
@@ -1810,7 +1810,7 @@ class TylosViewModel @Inject constructor(
             }
         }
     }
-    // SAF JSON Export / Import (F33)
+    // SAF JSON Export / Import
     fun exportBackupToSafUri(uri: Uri) {
         viewModelScope.launch {
             val includeFull = settings.value.exportIncludeFullUrls
@@ -1863,7 +1863,7 @@ class TylosViewModel @Inject constructor(
         }
     }
 
-    // Browser Bookmarks, History & Tab Persistence (F37)
+    // Browser Bookmarks, History & Tab Persistence
     fun addBookmark(title: String, url: String) {
         if (url.isBlank() || url == "about:blank") return
         viewModelScope.launch(dispatchers.io) {

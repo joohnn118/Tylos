@@ -6,7 +6,7 @@ import org.junit.Assert.*
 import org.junit.Test
 import java.util.Locale
 
-class Phase9LocalizationTest {
+class LocalizationTest {
 
     @Test
     fun bidiIsolationIsIdempotentAndStrippable() {

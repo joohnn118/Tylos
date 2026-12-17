@@ -900,7 +900,7 @@ interface BrowserDao {
     @Query("DELETE FROM browser_history")
     suspend fun clearHistory(): Int
 
-    // Tab State Persistence (F37)
+    // Tab State Persistence
     @Query("SELECT * FROM browser_tab ORDER BY position ASC")
     suspend fun loadTabs(): List<BrowserTabEntity>
 

@@ -304,7 +304,7 @@
     <string name="private_download_choose_folder">انتخاب پوشه</string>
     <string name="private_download_folder_required">پیش از دانلود، یک پوشه اشتراکی انتخاب کنید.</string>
 
-    <!-- Battery reliability (F34) -->
+    <!-- Battery reliability -->
     <string name="battery_title">باتری و پایداری پس‌زمینه</string>
     <string name="battery_explainer">برای تکمیل دانلودهای طولانی هنگام خاموش بودن صفحه، بهتر است سیستم فعالیت پس‌زمینهٔ Tylos را محدود نکند. این گزینه را در تنظیمات سیستم خودتان انتخاب می‌کنید؛ Tylos هرگز آن را به‌جای شما تغییر نمی‌دهد.</string>
     <string name="battery_status_unrestricted">فعالیت پس‌زمینه: بدون محدودیت</string>
@@ -329,7 +329,7 @@
     <string name="oem_guidance_huawei_title">هواوی / آنر (EMUI / Magic OS)</string>
     <string name="oem_guidance_huawei_body">تنظیمات برنامه ← باتری را باز کنید، «راه‌اندازی» را روی مدیریت دستی بگذارید و اجرای خودکار، اجرای ثانویه و اجرا در پس‌زمینه را فعال کنید.</string>
 
-    <!-- Diagnostics (O3) -->
+    <!-- Diagnostics -->
     <string name="diagnostics_title">عیب‌یابی</string>
     <string name="diagnostics_host_type">میزبان اجرای فعال</string>
     <string name="diagnostics_host_uidt">کار انتقال آغازشده توسط کاربر</string>
@@ -427,7 +427,7 @@
     <string name="settings_floating_speed_permission_cta">اعطای مجوز نمایش شناور</string>
     <string name="settings_floating_speed_only_active">نمایش فقط هنگام دانلود فعال</string>
     <string name="settings_floating_speed_reset_pos">بازنشانی موقعیت پنجره شناور</string>
-    <!-- Tylos Browser 2.0 (Step 1) -->
+    <!-- Browser Core -->
     <string name="browser_open_tabs_count">زبانه‌های باز (%1$s)</string>
     <string name="browser_private_short">ناشناس</string>
     <string name="browser_start_page_title">صفحه شروع Tylos</string>
@@ -451,7 +451,7 @@
     <string name="browser_shield_level_aggressive">سخت‌گیرانه</string>
     <string name="browser_setting_block_popups">مسدودسازی پاپ‌آپ‌های ناخواسته</string>
     <string name="browser_setting_force_https">ارتقای خودکار HTTP به HTTPS</string>
-    <!-- Tylos Browser 2.0 (Step 2) -->
+    <!-- Browser Tabs & Navigation -->
     <string name="browser_settings">تنظیمات مرورگر</string>
     <string name="browser_customize_start_page">شخصی‌سازی صفحه شروع</string>
     <string name="browser_customize_short">شخصی‌سازی</string>
@@ -504,7 +504,7 @@
     <string name="browser_clear_history">تاریخچه مرورگر</string>
     <string name="browser_clear_selected_cta">پاک‌سازی موارد انتخاب‌شده</string>
     <string name="browser_data_cleared">داده‌های انتخاب‌شده مرورگر پاک شدند.</string>
-    <!-- Tylos Browser 3.0 (Step 1) -->
+    <!-- Browser Start Page -->
     <string name="browser_shield_live_active">سپر فعال • %1$s مسدودشده</string>
     <string name="browser_shield_live_ready">سپر فعال • %1$s</string>
     <string name="browser_shield_live_off">سپر خاموش است</string>
@@ -515,14 +515,14 @@
     <string name="browser_speed_dial_add_short">افزودن</string>
     <string name="browser_most_visited_empty">سایت‌هایی که بیشتر بازدید می‌کنید به‌طور خودکار اینجا نمایش داده می‌شوند.</string>
     <string name="browser_search_engine_switch">تغییر موتور جست‌وجو</string>
-    <!-- Tylos Browser 3.0 (Step 2) -->
+    <!-- Browser Appearance -->
     <string name="browser_search_with_engine">جست‌وجو در %1$s: «%2$s»</string>
     <string name="browser_go_to_address">رفتن به %1$s</string>
     <string name="browser_suggestions_recent">نشانک‌ها و بازدیدهای اخیر</string>
     <string name="browser_scroll_to_top">بازگشت به بالا</string>
     <string name="browser_shield_total_blocked">کل مسدودشده‌ها: %1$s</string>
     <string name="browser_live_pill_compact">%1$s فعال • %2$s</string>
-    <!-- Tylos Browser 3.0 (Step 3) -->
+    <!-- Browser Privacy & Controls -->
     <string name="browser_tabs_mode_normal">عادی</string>
     <string name="browser_tabs_mode_private">ناشناس</string>
     <string name="browser_private_panel_title">مرور ناشناس ایزوله</string>
@@ -532,7 +532,7 @@
     <string name="browser_private_start_title">حالت ناشناس</string>
     <string name="browser_private_start_subtitle">با DuckDuckGo به‌صورت ناشناس جست‌وجو کنید یا نشانی وارد کنید؛ هیچ موردی در تاریخچه ذخیره نمی‌شود.</string>
     <string name="browser_private_wipe_short">پاک‌سازی</string>
-    <!-- Tylos Browser 3.0 (Step 3 Polish) -->
+    <!-- Browser Settings -->
     <string name="browser_gradient_indigo">نیلی</string>
     <string name="browser_gradient_emerald">زمردی</string>
     <string name="browser_gradient_amethyst">یاقوتی</string>
@@ -549,7 +549,7 @@
     <string name="browser_speed_dial_pin_action">پین در دسترسی سریع</string>
     <string name="browser_speed_dial_pinned_toast">به دسترسی سریع پین شد.</string>
     <string name="browser_speed_dial_already_pinned">از قبل در دسترسی سریع وجود دارد.</string>
-    <!-- Tylos Browser 3.0 (Step 4 - Power Tools) -->
+    <!-- Browser Power Tools -->
     <string name="browser_context_download_turbo">دانلود فوری با توربو</string>
     <string name="browser_context_open_bg_tab">باز کردن در زبانه پس‌زمینه</string>
     <string name="browser_context_open_new_tab">باز کردن در زبانه جدید</string>
@@ -571,7 +571,7 @@
     <string name="browser_reader_mode_exit">خروج از حالت مطالعه</string>
     <string name="browser_reader_mode_empty">متن مقاله‌ای کافی در این صفحه پیدا نشد.</string>
     <string name="browser_text_zoom_label">اندازه متن</string>
-    <!-- Tylos Browser 3.0 (Step 5 - Media Playback Notification) -->
+    <!-- Browser Media Playback Notification -->
     <string name="browser_media_notif_channel">پخش رسانه مرورگر</string>
     <string name="browser_media_notif_setting">کنترل پخش رسانه در اعلان</string>
     <string name="browser_media_notif_fallback_title">در حال پخش در مرورگر Tylos</string>
@@ -743,7 +743,7 @@
     <string name="action_select_range">انتخاب بازه</string>
     <string name="home_paste_clipboard">چسباندن لینک</string>
 
-    <!-- Phase 2: Batch Queue Controls & Enqueue Modes -->
+    <!-- Batch Queue Controls & Enqueue Modes -->
     <string name="action_pause_all">توقف همه</string>
     <string name="action_resume_all">ادامه همه</string>
     <string name="downloads_filter_status">وضعیت</string>
@@ -761,11 +761,11 @@
     <string name="downloads_resumed_all_banner">%1$s دانلود ادامه یافت.</string>
     <string name="bulk_import_paused_summary">%1$d دانلود در حالت متوقف اضافه شد (%2$d لینک HTTP مسدود، %3$d نامعتبر).</string>
     <string name="bulk_import_scheduled_summary">%1$d دانلود در صف زمان‌بند ثبت شد (%2$d لینک HTTP مسدود، %3$d نامعتبر).</string>
-    <!-- Phase 4: Technical Transfer Telemetry -->
+    <!-- Technical Transfer Telemetry -->
     <string name="downloads_meta_streams_range">%1$s جریان • چندبخشی</string>
     <string name="downloads_meta_stream_direct">جریان مستقیم</string>
 
-    <!-- Phase 5-A: Schedule Existing Downloads & Quick Scheduler -->
+    <!-- Schedule Existing Downloads & Quick Scheduler -->
     <string name="action_schedule">زمان‌دار کردن</string>
     <string name="action_unschedule">لغو زمان‌بندی</string>
     <string name="downloads_scheduled_banner">%1$s دانلود برای ساعت %2$s زمان‌بندی شد.</string>

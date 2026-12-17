@@ -357,7 +357,7 @@ private fun AnalyticsSection(viewModel: TylosViewModel) {
             }
         }
 
-        // Speed History Chart (F6, capped at 300 points)
+        // Speed History Chart (capped at 300 points)
         item {
             UdmCard {
                 Text(

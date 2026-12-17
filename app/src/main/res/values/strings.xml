@@ -303,7 +303,7 @@
     <string name="private_download_choose_folder">Choose Folder</string>
     <string name="private_download_folder_required">Select a shared download folder before downloading.</string>
 
-    <!-- Battery reliability (F34) -->
+    <!-- Battery reliability -->
     <string name="battery_title">Battery &amp; background reliability</string>
     <string name="battery_explainer">To finish long downloads while the screen is off, Tylos works best when the system does not restrict it in the background. You choose this in system settings; Tylos never changes it for you.</string>
     <string name="battery_status_unrestricted">Background activity: unrestricted</string>
@@ -328,7 +328,7 @@
     <string name="oem_guidance_huawei_title">Huawei / Honor (EMUI / Magic OS)</string>
     <string name="oem_guidance_huawei_body">Open app settings → Battery, set “Launch” to Manage manually and enable Auto-launch, Secondary launch and Run in background.</string>
 
-    <!-- Diagnostics (O3) -->
+    <!-- Diagnostics -->
     <string name="diagnostics_title">Diagnostics</string>
     <string name="diagnostics_host_type">Active execution host</string>
     <string name="diagnostics_host_uidt">User-initiated transfer job</string>
@@ -429,7 +429,7 @@
     <string name="settings_floating_speed_permission_cta">Grant Overlay Permission</string>
     <string name="settings_floating_speed_only_active">Show only during active downloads</string>
     <string name="settings_floating_speed_reset_pos">Reset Floating Window Position</string>
-    <!-- Tylos Browser 2.0 (Step 1) -->
+    <!-- Browser Core -->
     <string name="browser_open_tabs_count">Open Tabs (%1$s)</string>
     <string name="browser_private_short">Private</string>
     <string name="browser_start_page_title">Tylos Start Page</string>
@@ -453,7 +453,7 @@
     <string name="browser_shield_level_aggressive">Aggressive</string>
     <string name="browser_setting_block_popups">Block unwanted popups</string>
     <string name="browser_setting_force_https">Upgrade HTTP to HTTPS automatically</string>
-    <!-- Tylos Browser 2.0 (Step 2) -->
+    <!-- Browser Tabs & Navigation -->
     <string name="browser_settings">Browser settings</string>
     <string name="browser_customize_start_page">Customize start page</string>
     <string name="browser_customize_short">Customize</string>
@@ -506,7 +506,7 @@
     <string name="browser_clear_history">Browsing history</string>
     <string name="browser_clear_selected_cta">Clear Selected Data</string>
     <string name="browser_data_cleared">Selected browser data cleared.</string>
-    <!-- Tylos Browser 3.0 (Step 1) -->
+    <!-- Browser Start Page -->
     <string name="browser_shield_live_active">Shield active • %1$s blocked</string>
     <string name="browser_shield_live_ready">Shield active • %1$s</string>
     <string name="browser_shield_live_off">Shield paused</string>
@@ -517,14 +517,14 @@
     <string name="browser_speed_dial_add_short">Add</string>
     <string name="browser_most_visited_empty">Sites you visit often will appear here automatically.</string>
     <string name="browser_search_engine_switch">Switch search engine</string>
-    <!-- Tylos Browser 3.0 (Step 2) -->
+    <!-- Browser Appearance -->
     <string name="browser_search_with_engine">Search %1$s for “%2$s”</string>
     <string name="browser_go_to_address">Go to %1$s</string>
     <string name="browser_suggestions_recent">Recent &amp; Bookmarks</string>
     <string name="browser_scroll_to_top">Back to top</string>
     <string name="browser_shield_total_blocked">Total blocked: %1$s</string>
     <string name="browser_live_pill_compact">%1$s active • %2$s</string>
-    <!-- Tylos Browser 3.0 (Step 3) -->
+    <!-- Browser Privacy & Controls -->
     <string name="browser_tabs_mode_normal">Normal</string>
     <string name="browser_tabs_mode_private">Private</string>
     <string name="browser_private_panel_title">Isolated Private Browsing</string>
@@ -534,7 +534,7 @@
     <string name="browser_private_start_title">Private Mode</string>
     <string name="browser_private_start_subtitle">Search privately with DuckDuckGo or enter any URL. Nothing is saved to your browsing history.</string>
     <string name="browser_private_wipe_short">Wipe</string>
-    <!-- Tylos Browser 3.0 (Step 3 Polish) -->
+    <!-- Browser Settings -->
     <string name="browser_gradient_indigo">Indigo</string>
     <string name="browser_gradient_emerald">Emerald</string>
     <string name="browser_gradient_amethyst">Amethyst</string>
@@ -551,7 +551,7 @@
     <string name="browser_speed_dial_pin_action">Pin to Speed Dial</string>
     <string name="browser_speed_dial_pinned_toast">Pinned to Speed Dial.</string>
     <string name="browser_speed_dial_already_pinned">Already in Speed Dial.</string>
-    <!-- Tylos Browser 3.0 (Step 4 - Power Tools) -->
+    <!-- Browser Power Tools -->
     <string name="browser_context_download_turbo">Download with Turbo</string>
     <string name="browser_context_open_bg_tab">Open in background tab</string>
     <string name="browser_context_open_new_tab">Open in new tab</string>
@@ -573,7 +573,7 @@
     <string name="browser_reader_mode_exit">Exit Reader</string>
     <string name="browser_reader_mode_empty">Not enough article text found on this page.</string>
     <string name="browser_text_zoom_label">Text size</string>
-    <!-- Tylos Browser 3.0 (Step 5 - Media Playback Notification) -->
+    <!-- Browser Media Playback Notification -->
     <string name="browser_media_notif_channel">Browser Media Playback</string>
     <string name="browser_media_notif_setting">Media playback notification</string>
     <string name="browser_media_notif_fallback_title">Playing in Tylos Browser</string>
@@ -744,7 +744,7 @@
     <string name="action_select_range">Select range</string>
     <string name="home_paste_clipboard">Paste link</string>
 
-    <!-- Phase 2: Batch Queue Controls & Enqueue Modes -->
+    <!-- Batch Queue Controls & Enqueue Modes -->
     <string name="action_pause_all">Pause all</string>
     <string name="action_resume_all">Resume all</string>
     <string name="downloads_filter_status">Status</string>
@@ -762,11 +762,11 @@
     <string name="downloads_resumed_all_banner">Resumed %1$s transfer(s).</string>
     <string name="bulk_import_paused_summary">Added %1$d paused (%2$d blocked HTTP, %3$d invalid).</string>
     <string name="bulk_import_scheduled_summary">Queued %1$d for schedule (%2$d blocked HTTP, %3$d invalid).</string>
-    <!-- Phase 4: Technical Transfer Telemetry -->
+    <!-- Technical Transfer Telemetry -->
     <string name="downloads_meta_streams_range">%1$s streams • Range</string>
     <string name="downloads_meta_stream_direct">Direct stream</string>
 
-    <!-- Phase 5-A: Schedule Existing Downloads & Quick Scheduler -->
+    <!-- Schedule Existing Downloads & Quick Scheduler -->
     <string name="action_schedule">Schedule</string>
     <string name="action_unschedule">Remove schedule</string>
     <string name="downloads_scheduled_banner">Scheduled %1$s transfer(s) for %2$s.</string>

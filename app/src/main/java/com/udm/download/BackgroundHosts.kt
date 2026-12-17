@@ -875,7 +875,7 @@ class TransferForegroundService : Service() {
         }
         val elapsedMs = (SystemClock.elapsedRealtimeNanos() - startedNs) / 1_000_000L
         if (elapsedMs >= 500L) {
-            RedactingLogger.w(TAG, "F21 checkpoint exceeded 500ms: ${elapsedMs}ms")
+            RedactingLogger.w(TAG, "Checkpoint exceeded 500ms: ${elapsedMs}ms")
         }
         releaseTransferLocks()
         notifJob?.cancel()

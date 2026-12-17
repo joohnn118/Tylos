@@ -620,7 +620,7 @@ class StagingManager @Inject constructor(
         return if (file.exists()) file.length() else 0L
     }
 
-    /** Single-connection append mode: file length always equals bytes written (P4-2). */
+    /** Single-connection append mode: file length always equals bytes written. */
     fun openForAppend(downloadId: Long): RandomAccessFile =
         RandomAccessFile(stagingFile(downloadId), "rw")
 
