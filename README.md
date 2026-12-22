@@ -59,7 +59,7 @@ cd Tylos
 
 ### Optional Release Signing
 
-Configure the following Gradle properties in `~/.gradle/gradle.properties` (never commit secrets into the repository):
+Configure the following Gradle properties in `~/.gradle/gradle.properties`:
 
 ```properties
 TYLOS_KEYSTORE_FILE=/path/to/release.jks
