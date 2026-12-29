@@ -56,6 +56,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -64,6 +67,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import com.udm.R
 import com.udm.common.*
@@ -100,13 +104,13 @@ internal fun DownloadDetailsSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val focusManager = LocalFocusManager.current
-
     ModalBottomSheet(
         onDismissRequest = {
             focusManager.clearFocus(force = true)
             onDismiss()
         },
         sheetState = sheetState,
+        dragHandle = null,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
     ) {
         DownloadDetailsSheetContent(
@@ -194,16 +198,45 @@ private fun DownloadDetailsSheetContent(
     val showHashSection = item.status == DownloadStatus.COMPLETED ||
             !item.expectedSha256.isNullOrBlank() ||
             !item.actualSha256.isNullOrBlank()
+    val blockUpwardSheetOverscroll = remember {
+        object : NestedScrollConnection {
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource
+            ): Offset = if (available.y < 0f) Offset(0f, available.y) else Offset.Zero
+
+            override suspend fun onPostFling(
+                consumed: Velocity,
+                available: Velocity
+            ): Velocity = if (available.y < 0f) Velocity(0f, available.y) else Velocity.Zero
+        }
+    }
 
     Column(
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier
+            .fillMaxWidth()
+            .nestedScroll(blockUpwardSheetOverscroll)
+            .verticalScroll(scrollState)
+            .padding(horizontal = 18.dp)
+            .padding(top = 12.dp, bottom = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Header + Status Badge (Pinned outside verticalScroll for smooth sheet drag)
-        Row(
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 18.dp)
-                .padding(top = 2.dp, bottom = 10.dp),
+                .padding(bottom = 2.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Surface(
+                shape = RoundedCornerShape(2.dp),
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f),
+                modifier = Modifier.size(width = 34.dp, height = 4.dp)
+            ) {}
+        }
+        // Header + Status Badge
+        Row(
+            modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -214,18 +247,6 @@ private fun DownloadDetailsSheetContent(
             )
             StatusBadge(status = item.status, label = detailsStatusLabel(item.status))
         }
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
-
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f, fill = false)
-                .verticalScroll(scrollState)
-                .padding(horizontal = 18.dp)
-                .padding(top = 12.dp, bottom = 22.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            // Compact Quick Actions Row
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -607,12 +628,11 @@ private fun DownloadDetailsSheetContent(
                     }
                 }
             }
-            LiveSegmentsSection(
-                segmentsFlow = segmentsFlow,
-                isActive = item.status == DownloadStatus.ACTIVE,
-                sectionShape = sectionShape
-            )
-        }
+        LiveSegmentsSection(
+            segmentsFlow = segmentsFlow,
+            isActive = item.status == DownloadStatus.ACTIVE,
+            sectionShape = sectionShape
+        )
     }
 }
 @Composable
