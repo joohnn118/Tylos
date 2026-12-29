@@ -138,7 +138,8 @@ fun MediaGrabberSheet(
     onRescan: () -> Unit,
     onDownloadMedia: (GrabbedMedia) -> Unit,
     onCopiedLink: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onSelectVariant: (itemId: String, variantUrl: String) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
     val locale = ContextLocale.of(context)
@@ -252,18 +253,21 @@ fun MediaGrabberSheet(
                         MediaItemRow(
                             item = item,
                             locale = locale,
-                            onCopyLink = {
+                            onSelectVariant = { variantUrl ->
+                                onSelectVariant(item.id, variantUrl)
+                            },
+                            onCopyLink = { resolved ->
                                 TechnicalClipboard.copyTechnical(
                                     context = context,
                                     label = clipboardUrlLabel,
-                                    rawValue = item.url,
+                                    rawValue = resolved.url,
                                     kind = TechnicalClipboard.Kind.URL
                                 )
                                 onCopiedLink()
                             },
-                            onDownload = {
+                            onDownload = { resolved ->
                                 onDismiss()
-                                onDownloadMedia(item)
+                                onDownloadMedia(resolved)
                             }
                         )
                     }
@@ -272,33 +276,44 @@ fun MediaGrabberSheet(
         }
     }
 }
-
 @Composable
 private fun MediaItemRow(
     item: GrabbedMedia,
     locale: java.util.Locale,
-    onCopyLink: () -> Unit,
-    onDownload: () -> Unit
+    onSelectVariant: (String) -> Unit,
+    onCopyLink: (GrabbedMedia) -> Unit,
+    onDownload: (GrabbedMedia) -> Unit
 ) {
-    val accent = when (item.kind) {
+    var localVariantUrl by remember(item.id, item.selectedVariantUrl, item.hlsVariants.size) {
+        mutableStateOf(item.selectedVariantUrl ?: item.hlsVariants.firstOrNull()?.url)
+    }
+    val resolvedItem = remember(item, localVariantUrl) {
+        item.resolvedForDownload(localVariantUrl)
+    }
+    val accent = when (resolvedItem.kind) {
         MediaKind.HLS_STREAM -> MaterialTheme.colorScheme.secondary
         MediaKind.AUDIO -> MaterialTheme.colorScheme.tertiary
         MediaKind.VIDEO -> MaterialTheme.colorScheme.primary
     }
-    val badgeLabel = when (item.kind) {
-        MediaKind.HLS_STREAM -> if (item.qualityLabel.isNullOrBlank() || item.qualityLabel.equals("HLS", true)) "HLS" else "HLS • ${item.qualityLabel}"
-        MediaKind.AUDIO -> item.extension.uppercase()
-        MediaKind.VIDEO -> item.qualityLabel?.let { "${item.extension.uppercase()} • $it" }
-            ?: item.extension.uppercase()
+    val badgeLabel = when (resolvedItem.kind) {
+        MediaKind.HLS_STREAM -> if (resolvedItem.qualityLabel.isNullOrBlank() || resolvedItem.qualityLabel.equals("HLS", true)) "HLS" else "HLS • ${resolvedItem.qualityLabel}"
+        MediaKind.AUDIO -> resolvedItem.extension.uppercase()
+        MediaKind.VIDEO -> resolvedItem.qualityLabel?.let { "${resolvedItem.extension.uppercase()} • $it" }
+            ?: resolvedItem.extension.uppercase()
     }
-    val host = normalizeHost(item.url)
+    val host = normalizeHost(resolvedItem.url)
     val metaLine = buildString {
-        if (item.contentLength != null && item.contentLength > 0L) {
-            append(ByteFormat.format(item.contentLength, locale))
-        } else if (item.kind == MediaKind.HLS_STREAM) {
+        if (resolvedItem.contentLength != null && resolvedItem.contentLength > 0L) {
+            if (resolvedItem.kind == MediaKind.HLS_STREAM) append("~")
+            append(ByteFormat.format(resolvedItem.contentLength, locale))
+        } else if (resolvedItem.kind == MediaKind.HLS_STREAM) {
             append(stringResource(R.string.media_grabber_hls_auto_merge))
         } else {
             append(stringResource(R.string.media_grabber_size_unknown))
+        }
+        if (resolvedItem.kind == MediaKind.HLS_STREAM && item.consolidatedTsCount > 0) {
+            append(" • ")
+            append(BidiText.ltr("${LocaleNumbers.integer(locale).format(item.consolidatedTsCount.toLong())} .ts"))
         }
         if (host.isNotBlank()) {
             append(" • ")
@@ -331,7 +346,7 @@ private fun MediaItemRow(
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        imageVector = if (item.kind == MediaKind.AUDIO) Icons.Default.Notifications else Icons.Default.PlayArrow,
+                        imageVector = if (resolvedItem.kind == MediaKind.AUDIO) Icons.Default.Notifications else Icons.Default.PlayArrow,
                         contentDescription = null,
                         tint = accent,
                         modifier = Modifier.size(22.dp)
@@ -340,7 +355,7 @@ private fun MediaItemRow(
 
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = BidiText.auto(item.title),
+                        text = BidiText.auto(resolvedItem.title),
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
@@ -369,16 +384,58 @@ private fun MediaItemRow(
                 }
             }
 
+            if (item.kind == MediaKind.HLS_STREAM && item.hlsVariants.size > 1) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    item.hlsVariants.forEach { variant ->
+                        val isSelected = variant.url == (localVariantUrl ?: item.hlsVariants.first().url)
+                        val chipText = buildString {
+                            append(variant.qualityLabel)
+                            variant.estimatedBytes?.takeIf { it > 0L }?.let { bytes ->
+                                append(" · ~")
+                                append(ByteFormat.raw(bytes, locale))
+                            }
+                        }
+                        Surface(
+                            onClick = {
+                                localVariantUrl = variant.url
+                                onSelectVariant(variant.url)
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (isSelected) accent.copy(alpha = 0.20f)
+                            else MaterialTheme.colorScheme.surface.copy(alpha = 0.65f),
+                            border = BorderStroke(
+                                width = if (isSelected) 1.2.dp else 1.dp,
+                                color = if (isSelected) accent else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                            )
+                        ) {
+                            Text(
+                                text = BidiText.ltr(chipText),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (isSelected) accent else MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                TextButton(onClick = onCopyLink) {
+                TextButton(onClick = { onCopyLink(resolvedItem) }) {
                     Text(stringResource(R.string.action_copy_link))
                 }
                 Button(
-                    onClick = onDownload,
+                    onClick = { onDownload(resolvedItem) },
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                     modifier = Modifier.heightIn(min = 38.dp)
                 ) {
@@ -393,6 +450,7 @@ private fun MediaItemRow(
         }
     }
 }
+
 @Composable
 internal fun DownloadArrowVectorIcon(
     tint: Color,

@@ -32,6 +32,15 @@ enum class MediaKind {
     AUDIO,
     HLS_STREAM
 }
+data class GrabbedHlsVariant(
+    val url: String,
+    val qualityLabel: String,
+    val bandwidth: Long,
+    val height: Int? = null,
+    val estimatedBytes: Long? = null,
+    val extension: String = "ts",
+    val suggestedTitle: String
+)
 
 data class GrabbedMedia(
     val id: String,
@@ -48,9 +57,29 @@ data class GrabbedMedia(
     val qualityLabel: String? = null,
     val artworkUrl: String? = null,
     val isProbed: Boolean = false,
-    val detectedAt: Long = System.currentTimeMillis()
-)
+    val detectedAt: Long = System.currentTimeMillis(),
+    val hlsVariants: List<GrabbedHlsVariant> = emptyList(),
+    val selectedVariantUrl: String? = null,
+    val consolidatedTsCount: Int = 0,
+    val durationSec: Double? = null
+) {
+    val activeHlsVariant: GrabbedHlsVariant?
+        get() = hlsVariants.firstOrNull { it.url == selectedVariantUrl } ?: hlsVariants.firstOrNull()
 
+    fun resolvedForDownload(overrideVariantUrl: String? = null): GrabbedMedia {
+        val chosen = hlsVariants.firstOrNull { it.url == (overrideVariantUrl ?: selectedVariantUrl) }
+            ?: hlsVariants.firstOrNull()
+            ?: return this
+        return copy(
+            url = chosen.url,
+            title = chosen.suggestedTitle,
+            extension = chosen.extension,
+            qualityLabel = chosen.qualityLabel,
+            contentLength = chosen.estimatedBytes ?: contentLength,
+            selectedVariantUrl = chosen.url
+        )
+    }
+}
 @Singleton
 class MediaGrabber @Inject constructor(
     private val httpClient: OkHttpClient,
@@ -223,25 +252,49 @@ class MediaGrabber @Inject constructor(
 
     private val _isProbing = MutableStateFlow(false)
     val isProbing = _isProbing.asStateFlow()
-
     private val probingIds = ConcurrentHashMap.newKeySet<String>()
     private val tabArtworkUrls = ConcurrentHashMap<String, String>()
     private val tabArtworkCandidates = ConcurrentHashMap<String, List<String>>()
     private val tabTrackTitles = ConcurrentHashMap<String, String>()
+    private val tabTsChunksByHost = ConcurrentHashMap<String, MutableSet<String>>()
 
     fun latestArtworkForTab(tabKey: String): String? = tabArtworkUrls[tabKey]
     fun latestArtworksForTab(tabKey: String): List<String> = tabArtworkCandidates[tabKey].orEmpty()
     fun latestTitleForTab(tabKey: String): String? = tabTrackTitles[tabKey]
 
+    fun selectHlsVariant(tabKey: String, itemId: String, variantUrl: String) {
+        _mediaByTab.update { map ->
+            val current = map[tabKey] ?: return@update map
+            val idx = current.indexOfFirst { it.id == itemId }
+            if (idx < 0) return@update map
+            val existing = current[idx]
+            val variant = existing.hlsVariants.firstOrNull { it.url == variantUrl } ?: return@update map
+            val updated = existing.copy(
+                selectedVariantUrl = variant.url,
+                title = variant.suggestedTitle,
+                extension = variant.extension,
+                qualityLabel = variant.qualityLabel,
+                contentLength = variant.estimatedBytes ?: existing.contentLength
+            )
+            val next = current.toMutableList().apply { this[idx] = updated }
+            map + (tabKey to next)
+        }
+    }
+
     override fun onResourceRequest(tabKey: String, pageUrl: String?, request: WebResourceRequest) {
         val url = request.url?.toString() ?: return
+        if (isTsSegmentUrl(url)) {
+            recordTsSegment(tabKey, url)
+            return
+        }
         val match = classifyMediaUrl(url, request.requestHeaders["Accept"]) ?: return
-
+        if (match.kind == MediaKind.HLS_STREAM && isChildOfExistingMaster(tabKey, url)) {
+            return
+        }
         val headers = request.requestHeaders
         val ua = headers["User-Agent"] ?: headers["user-agent"]
         val referer = headers["Referer"] ?: headers["referer"] ?: pageUrl
-        val cookie = runCatching { CookieManager.getInstance().getCookie(url) }.getOrNull()
-
+        val cookie = captureFrozenCookie(url, pageUrl)
         val item = GrabbedMedia(
             id = canonicalMediaId(url),
             url = url,
@@ -316,11 +369,10 @@ class MediaGrabber @Inject constructor(
                 map + (tabKey to updated)
             }
         }
-
         val effectiveTitle = liveTitle ?: pageTitle
         for (url in urls) {
             val match = classifyMediaUrl(url, acceptHeader = null) ?: continue
-            val cookie = runCatching { CookieManager.getInstance().getCookie(url) }.getOrNull()
+            val cookie = captureFrozenCookie(url, pageUrl)
             val item = GrabbedMedia(
                 id = canonicalMediaId(url),
                 url = url,
@@ -372,6 +424,7 @@ class MediaGrabber @Inject constructor(
         tabTrackTitles.remove(tabKey)
         val prefix = "$tabKey|"
         probingIds.removeIf { it.startsWith(prefix) }
+        tabTsChunksByHost.keys.removeIf { it.startsWith(prefix) }
         val targetBase = currentPageUrl?.trim()?.substringBefore('#')?.takeIf { it.isNotBlank() }
         _mediaByTab.update { map ->
             val current = map[tabKey] ?: return@update map
@@ -389,15 +442,17 @@ class MediaGrabber @Inject constructor(
         tabArtworkUrls.remove(tabKey)
         tabArtworkCandidates.remove(tabKey)
         tabTrackTitles.remove(tabKey)
+        val prefix = "$tabKey|"
+        tabTsChunksByHost.keys.removeIf { it.startsWith(prefix) }
         _mediaByTab.update { it - tabKey }
     }
     fun clearAll() {
         tabArtworkUrls.clear()
         tabArtworkCandidates.clear()
         tabTrackTitles.clear()
+        tabTsChunksByHost.clear()
         _mediaByTab.value = emptyMap()
     }
-
     private fun probeDirectItem(tabKey: String, item: GrabbedMedia) {
         val builder = Request.Builder()
             .url(item.url)
@@ -454,16 +509,15 @@ class MediaGrabber @Inject constructor(
         )
         addOrUpdateItem(tabKey, updated, replaceExisting = true)
     }
-
-    private fun probeHlsItem(tabKey: String, item: GrabbedMedia, pageTitle: String?) {
+    private fun fetchHlsManifestText(url: String, item: GrabbedMedia): Pair<String, String>? {
         val builder = Request.Builder()
-            .url(item.url)
+            .url(url)
             .tag(AllowHttpTag::class.java, AllowHttpTag(true))
         item.userAgent?.takeIf { it.isNotBlank() }?.let { builder.header("User-Agent", it) }
         item.referer?.takeIf { it.isNotBlank() }?.let { builder.header("Referer", it) }
         item.cookie?.takeIf { it.isNotBlank() }?.let { builder.header("Cookie", it) }
 
-        val fetched = runCatching {
+        return runCatching {
             httpClient.newCall(builder.build()).execute().use { resp ->
                 if (!resp.isSuccessful) return@use null
                 val bytes = resp.body?.bytes() ?: return@use null
@@ -471,7 +525,31 @@ class MediaGrabber @Inject constructor(
                 resp.request.url.toString() to bytes.toString(Charsets.UTF_8)
             }
         }.getOrNull()
+    }
 
+    private fun probeSingleSegmentLength(segmentUrl: String, item: GrabbedMedia): Long? {
+        val builder = Request.Builder()
+            .url(segmentUrl)
+            .head()
+            .tag(AllowHttpTag::class.java, AllowHttpTag(true))
+        item.userAgent?.takeIf { it.isNotBlank() }?.let { builder.header("User-Agent", it) }
+        item.referer?.takeIf { it.isNotBlank() }?.let { builder.header("Referer", it) }
+        item.cookie?.takeIf { it.isNotBlank() }?.let { builder.header("Cookie", it) }
+        return runCatching {
+            httpClient.newCall(builder.build()).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                parseLength(resp.header("Content-Length"), resp.header("Content-Range"), resp.code)
+            }
+        }.getOrNull()
+    }
+
+    private fun probeHlsItem(tabKey: String, item: GrabbedMedia, pageTitle: String?) {
+        if (isChildOfExistingMaster(tabKey, item.url, excludeId = item.id)) {
+            removeItem(tabKey, item.id)
+            return
+        }
+
+        val fetched = fetchHlsManifestText(item.url, item)
         if (fetched == null) {
             markProbed(tabKey, item.id)
             return
@@ -485,12 +563,31 @@ class MediaGrabber @Inject constructor(
         }
 
         val resolvedArt = item.artworkUrl ?: tabArtworkUrls[tabKey]
+        val host = normalizeHost(finalUrl)
+        val observedTsCount = tabTsChunksByHost["$tabKey|$host"]?.size ?: 0
 
         when (playlist) {
             is HlsPlaylist.Master -> {
-                removeItem(tabKey, item.id)
                 val baseTitle = sanitizeStem(pageTitle?.takeIf { it.isNotBlank() } ?: item.title)
-                playlist.variants.take(8).forEach { variant ->
+                val rawVariants = playlist.variants.take(8)
+                if (rawVariants.isEmpty()) {
+                    markProbed(tabKey, item.id)
+                    return
+                }
+
+                // Fetch one child playlist lightly to know total duration & segment count for size estimation.
+                val sampleMedia = rawVariants.lastOrNull()?.let { sample ->
+                    fetchHlsManifestText(sample.url, item)?.let { (sampleFinalUrl, sampleBody) ->
+                        HlsPlaylistParser.parse(sampleFinalUrl, sampleBody) as? HlsPlaylist.Media
+                    }
+                }
+                val totalDurationSec = sampleMedia?.segments
+                    ?.sumOf { it.durationSec }
+                    ?.takeIf { it > 0.0 }
+                val sampleSegCount = sampleMedia?.segments?.size ?: 0
+                val sampleHasInitMap = !sampleMedia?.initMapUrl.isNullOrBlank()
+
+                val builtVariants = rawVariants.map { variant ->
                     val qLabel = variant.qualityLabel
                     val codecsLower = variant.codecs?.lowercase(Locale.US).orEmpty()
                     val hasVideoCodec = codecsLower.contains("avc") ||
@@ -505,26 +602,68 @@ class MediaGrabber @Inject constructor(
                                     hasAudioStreamHint(finalUrl)
                             )
                     val variantExt = when {
+                        !isAudioVariant && sampleHasInitMap -> "mp4"
                         !isAudioVariant -> "ts"
                         codecsLower.contains("opus") || variant.url.contains("opus", true) -> "ogg"
                         codecsLower.contains("mp3") || variant.url.contains("mp3", true) -> "mp3"
                         else -> "m4a"
                     }
+                    val estBytes = if (totalDurationSec != null && variant.effectiveBandwidth > 0L) {
+                        ((variant.effectiveBandwidth.toDouble() / 8.0) * totalDurationSec)
+                            .toLong()
+                            .takeIf { it > 0L }
+                    } else {
+                        null
+                    }
                     val variantTitle = FileNameSanitizer.sanitize("${baseTitle}_$qLabel.$variantExt")
-                    val variantItem = item.copy(
-                        id = canonicalMediaId(variant.url),
+                    GrabbedHlsVariant(
                         url = variant.url,
-                        title = variantTitle,
-                        extension = variantExt,
-                        mimeType = "application/vnd.apple.mpegurl",
                         qualityLabel = qLabel,
-                        artworkUrl = resolvedArt,
-                        isProbed = true
+                        bandwidth = variant.effectiveBandwidth,
+                        height = variant.height,
+                        estimatedBytes = estBytes,
+                        extension = variantExt,
+                        suggestedTitle = variantTitle
                     )
-                    addOrUpdateItem(tabKey, variantItem, replaceExisting = true)
+                }.distinctBy { it.url }
+
+                val variantIds = builtVariants.mapTo(HashSet()) { canonicalMediaId(it.url) }
+                val chosenVariant = builtVariants.firstOrNull { it.url == item.selectedVariantUrl }
+                    ?: builtVariants.first()
+
+                val updatedMaster = item.copy(
+                    title = chosenVariant.suggestedTitle,
+                    extension = chosenVariant.extension,
+                    mimeType = "application/vnd.apple.mpegurl",
+                    qualityLabel = chosenVariant.qualityLabel,
+                    contentLength = chosenVariant.estimatedBytes ?: item.contentLength,
+                    artworkUrl = resolvedArt,
+                    isProbed = true,
+                    hlsVariants = builtVariants,
+                    selectedVariantUrl = chosenVariant.url,
+                    consolidatedTsCount = maxOf(item.consolidatedTsCount, sampleSegCount, observedTsCount),
+                    durationSec = totalDurationSec
+                )
+
+                _mediaByTab.update { map ->
+                    val current = map[tabKey].orEmpty()
+                    val deduplicated = current.filterNot { existing ->
+                        existing.id != item.id && existing.id in variantIds
+                    }
+                    val idx = deduplicated.indexOfFirst { it.id == item.id }
+                    val next = if (idx >= 0) {
+                        deduplicated.toMutableList().apply { this[idx] = updatedMaster }
+                    } else {
+                        (listOf(updatedMaster) + deduplicated).take(MAX_ITEMS_PER_TAB)
+                    }
+                    map + (tabKey to next)
                 }
             }
             is HlsPlaylist.Media -> {
+                if (isChildOfExistingMaster(tabKey, finalUrl, excludeId = item.id)) {
+                    removeItem(tabKey, item.id)
+                    return
+                }
                 val firstSegUrl = playlist.segments.firstOrNull()?.url?.lowercase(Locale.US).orEmpty()
                 val combinedHints = "$finalUrl ${playlist.initMapUrl.orEmpty()} $firstSegUrl".lowercase(Locale.US)
                 val isAudioHint = hasAudioStreamHint(combinedHints)
@@ -538,16 +677,75 @@ class MediaGrabber @Inject constructor(
                     isAudioHint -> "m4a"
                     else -> "ts"
                 }
+                val totalDurationSec = playlist.segments.sumOf { it.durationSec }.takeIf { it > 0.0 }
+                val segCount = playlist.segments.size
+                val estimatedBytes = if (segCount > 0) {
+                    val sampleSeg = playlist.segments[segCount / 2]
+                    probeSingleSegmentLength(sampleSeg.url, item)?.let { segBytes ->
+                        (segBytes * segCount.toLong()).takeIf { it > 0L }
+                    }
+                } else {
+                    null
+                }
                 val baseTitle = sanitizeStem(pageTitle?.takeIf { it.isNotBlank() } ?: item.title)
                 val updated = item.copy(
                     title = FileNameSanitizer.sanitize("$baseTitle.$ext"),
                     extension = ext,
                     qualityLabel = item.qualityLabel ?: "HLS",
+                    contentLength = estimatedBytes ?: item.contentLength,
                     artworkUrl = resolvedArt,
-                    isProbed = true
+                    isProbed = true,
+                    consolidatedTsCount = maxOf(item.consolidatedTsCount, segCount, observedTsCount),
+                    durationSec = totalDurationSec
                 )
                 addOrUpdateItem(tabKey, updated, replaceExisting = true)
             }
+        }
+    }
+
+    private fun isTsSegmentUrl(rawUrl: String): Boolean {
+        val lower = rawUrl.lowercase(Locale.US)
+        if (!(lower.startsWith("http://") || lower.startsWith("https://"))) return false
+        val path = lower.substringBefore('?').substringBefore('#')
+        val ext = path.substringAfterLast('/', "").substringAfterLast('.', "")
+        return ext == "ts" || ext == "m4s" || ext == "cmfv" || ext == "cmfa"
+    }
+
+    private fun recordTsSegment(tabKey: String, segUrl: String) {
+        val host = normalizeHost(segUrl)
+        if (host.isBlank()) return
+        val key = "$tabKey|$host"
+        val set = tabTsChunksByHost.computeIfAbsent(key) { ConcurrentHashMap.newKeySet() }
+        if (!set.add(canonicalMediaId(segUrl))) return
+        val count = set.size
+        _mediaByTab.update { map ->
+            val current = map[tabKey] ?: return@update map
+            var changed = false
+            val updated = current.map { existing ->
+                if (existing.kind == MediaKind.HLS_STREAM &&
+                    normalizeHost(existing.url) == host &&
+                    count > existing.consolidatedTsCount
+                ) {
+                    changed = true
+                    existing.copy(consolidatedTsCount = count)
+                } else {
+                    existing
+                }
+            }
+            if (changed) map + (tabKey to updated) else map
+        }
+    }
+
+    private fun isChildOfExistingMaster(
+        tabKey: String,
+        candidateUrl: String,
+        excludeId: String? = null
+    ): Boolean {
+        val targetId = canonicalMediaId(candidateUrl)
+        val current = _mediaByTab.value[tabKey].orEmpty()
+        return current.any { existing ->
+            existing.id != excludeId &&
+                    existing.hlsVariants.any { canonicalMediaId(it.url) == targetId }
         }
     }
     private fun hasAudioStreamHint(raw: String): Boolean {

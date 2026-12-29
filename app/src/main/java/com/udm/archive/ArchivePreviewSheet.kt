@@ -124,7 +124,6 @@ fun ArchivePreviewSheet(
                 .padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // Header
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -258,8 +257,6 @@ fun ArchivePreviewSheet(
                             }
                         }
                     }
-
-                    // Search bar
                     OutlinedTextField(
                         value = state.searchQuery,
                         onValueChange = { viewModel.updateSearchQuery(it) },
@@ -281,8 +278,6 @@ fun ArchivePreviewSheet(
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth()
                     )
-
-                    // Breadcrumb + Selection toolbar
                     if (state.searchQuery.isBlank()) {
                         ArchiveBreadcrumbRow(
                             currentFolder = state.currentFolder,
@@ -358,8 +353,6 @@ fun ArchivePreviewSheet(
                             onSelectDuplicatePolicy = { viewModel.setDuplicatePolicy(it) }
                         )
                     }
-
-                    // Entries list
                     val displayedEntries = remember(inspection.entries, state.currentFolder, state.searchQuery) {
                         val query = state.searchQuery.trim()
                         if (query.isNotEmpty()) {
@@ -373,7 +366,6 @@ fun ArchivePreviewSheet(
                             inspection.entries.filter { it.parentPath == state.currentFolder }
                         }
                     }
-
                     val folderChildCounts = remember(inspection.entries) {
                         inspection.entries
                             .filter { it.parentPath.isNotEmpty() }
@@ -454,10 +446,7 @@ fun ArchivePreviewSheet(
                             }
                         }
                     }
-
                     HorizontalDivider()
-
-                    // Bottom extraction progress / result / action bar
                     ArchiveBottomActionArea(
                         state = state,
                         inspection = inspection,
@@ -475,7 +464,6 @@ fun ArchivePreviewSheet(
         }
     }
 }
-
 @Composable
 private fun ArchiveSummaryChips(
     inspection: ArchiveInspection,
@@ -862,14 +850,12 @@ private fun FolderGlyph(tint: Color) {
         val w = size.width
         val h = size.height
         val r = CornerRadius(4.dp.toPx(), 4.dp.toPx())
-        // Top folder tab
         drawRoundRect(
             color = tint.copy(alpha = 0.75f),
             topLeft = Offset(0f, 0f),
             size = Size(w * 0.48f, h * 0.36f),
             cornerRadius = r
         )
-        // Main folder body
         drawRoundRect(
             color = tint.copy(alpha = 0.22f),
             topLeft = Offset(0f, h * 0.22f),

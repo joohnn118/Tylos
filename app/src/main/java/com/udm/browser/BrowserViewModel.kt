@@ -21,11 +21,19 @@ import com.udm.data.BrowserHistoryEntity
 import com.udm.data.BrowserTabEntity
 import com.udm.data.SettingsDataStore
 import com.udm.download.AudioTagInjector
+import com.udm.download.HlsPlaylistParser
+import com.udm.network.CapabilityProber
+import com.udm.torrent.MagnetUriParser
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -58,9 +66,9 @@ class BrowserViewModel @Inject constructor(
     val mediaGrabber: MediaGrabber,
     val mediaController: BrowserMediaController,
     private val audioTagInjector: AudioTagInjector,
+    private val capabilityProber: CapabilityProber,
     private val dispatchers: AppDispatchers
 ) : ViewModel() {
-
     val settings: StateFlow<AppSettings> = settingsDataStore.settings
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AppSettings())
 
@@ -127,10 +135,15 @@ class BrowserViewModel @Inject constructor(
     }
     private val _favicons = MutableStateFlow(emptyMap<String, Bitmap>())
     val favicons = _favicons.asStateFlow()
-
     val grabbedMediaByTab = mediaGrabber.mediaByTab
     val isProbingMedia = mediaGrabber.isProbing
 
+    private val _harvestedSizes = MutableStateFlow(mapOf("" to 0L) - "")
+    val harvestedSizes = _harvestedSizes.asStateFlow()
+    private val _isProbingHarvested = MutableStateFlow(false)
+    val isProbingHarvested: StateFlow<Boolean> = _isProbingHarvested.asStateFlow()
+
+    private var harvestedProbeJob: Job? = null
     private val inFlightFavicons = ConcurrentHashMap.newKeySet<String>()
     private val faviconDir: File by lazy {
         File(context.cacheDir, "browser_favicons").apply { mkdirs() }
@@ -230,9 +243,76 @@ class BrowserViewModel @Inject constructor(
     fun probeMediaForTab(tabKey: String, pageTitle: String? = null) {
         mediaGrabber.probeTabMedia(tabKey, pageTitle)
     }
-
     fun clearMediaForTab(tabKey: String) {
         mediaGrabber.clearTab(tabKey)
+    }
+
+    fun selectMediaVariant(tabKey: String, itemId: String, variantUrl: String) {
+        mediaGrabber.selectHlsVariant(tabKey, itemId, variantUrl)
+    }
+
+    fun probeHarvestedLinks(
+        links: List<HarvestedPageLink>,
+        referer: String?,
+        userAgent: String?
+    ) {
+        harvestedProbeJob?.cancel()
+        _harvestedSizes.value = emptyMap()
+        val targets = links
+            .asSequence()
+            .filter { item ->
+                item.isDirectFile &&
+                        (item.url.startsWith("http://", true) || item.url.startsWith("https://", true)) &&
+                        !MagnetUriParser.isMagnetUri(item.url) &&
+                        !HlsPlaylistParser.isHlsUrl(item.url)
+            }
+            .map { it.url }
+            .distinct()
+            .take(40)
+            .toList()
+        if (targets.isEmpty()) {
+            _isProbingHarvested.value = false
+            return
+        }
+        harvestedProbeJob = viewModelScope.launch(dispatchers.io) {
+            _isProbingHarvested.value = true
+            try {
+                val gate = Semaphore(4)
+                coroutineScope {
+                    targets.map { url ->
+                        async {
+                            gate.withPermit {
+                                val headers = buildMap<String, String> {
+                                    userAgent?.takeIf { it.isNotBlank() }?.let { put("User-Agent", it) }
+                                    referer?.takeIf { it.isNotBlank() }?.let { put("Referer", it) }
+                                    runCatching { CookieManager.getInstance().getCookie(url) }
+                                        .getOrNull()
+                                        ?.takeIf { it.isNotBlank() }
+                                        ?.let { put("Cookie", it) }
+                                }
+                                val size = capabilityProber.probeHeadLightweight(
+                                    url = url,
+                                    allowInsecureHttp = true,
+                                    extraHeaders = headers
+                                )
+                                if (size != null && size > 0L) {
+                                    _harvestedSizes.update { it + (url to size) }
+                                }
+                            }
+                        }
+                    }.awaitAll()
+                }
+            } finally {
+                _isProbingHarvested.value = false
+            }
+        }
+    }
+
+    fun clearHarvestedProbes() {
+        harvestedProbeJob?.cancel()
+        harvestedProbeJob = null
+        _isProbingHarvested.value = false
+        _harvestedSizes.value = emptyMap()
     }
 
     fun registerPendingArtwork(tabKey: String, media: GrabbedMedia) {
@@ -413,7 +493,6 @@ class BrowserViewModel @Inject constructor(
             }
         }
     }
-
     fun clearStartPageWallpaper() {
         viewModelScope.launch(dispatchers.io) {
             context.filesDir.listFiles { f ->
@@ -423,9 +502,6 @@ class BrowserViewModel @Inject constructor(
             settingsDataStore.setBrowserStartBgMode(StartBgMode.GRADIENT.name)
         }
     }
-
-    // --- Selective Browsing Data Cleanup ---
-
     fun clearBrowsingData(
         clearCache: Boolean,
         clearCookies: Boolean,

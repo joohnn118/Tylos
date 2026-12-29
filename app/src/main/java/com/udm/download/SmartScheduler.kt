@@ -248,15 +248,13 @@ class SmartScheduleController @Inject constructor(
             nm.notify(TransferNotifier.NOTIFICATION_ID + 2, notification)
         }
     }
-
     private suspend fun pauseAllForOutsideWindow() {
-        downloadDao.pauseAllQueuedWithReason(PauseReason.SCHEDULE_WINDOW)
+        downloadDao.pauseNonManualQueuedForSchedule()
         _windowClosedSignal.tryEmit(Unit)
-        downloadDao.activeTransferIds().forEach { id ->
+        downloadDao.activeNonManualTransferIds().forEach { id ->
             activeCalls.cancelAll(id)
         }
     }
-
     private fun scheduleAlarm(action: String, requestCode: Int, triggerAtMillis: Long) {
         val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
         val pi = alarmPendingIntent(action, requestCode)

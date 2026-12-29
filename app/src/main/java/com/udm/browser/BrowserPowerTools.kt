@@ -1,12 +1,17 @@
 package com.udm.browser
 
 import android.net.Uri
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -25,19 +30,27 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.udm.R
 import com.udm.common.BidiText
+import com.udm.common.ByteFormat
 import com.udm.common.ContextLocale
 import com.udm.common.LatinText
 import com.udm.common.LocaleNumbers
+import com.udm.common.NaturalSort
 import com.udm.torrent.MagnetUriParser
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.contentOrNull
@@ -153,7 +166,6 @@ object BrowserPowerTools {
             val fallbackName = runCatching {
                 Uri.parse(rawUrl).lastPathSegment?.takeIf { it.isNotBlank() }
             }.getOrNull() ?: normalizeHost(rawUrl).ifBlank { rawUrl }
-
             results.add(
                 HarvestedPageLink(
                     url = rawUrl,
@@ -164,9 +176,31 @@ object BrowserPowerTools {
                 )
             )
         }
-        return results
+        val m3u8Hosts = results
+            .filter { it.extension.equals("m3u8", ignoreCase = true) }
+            .mapTo(HashSet()) { normalizeHost(it.url) }
+        val consolidated = if (m3u8Hosts.isNotEmpty()) {
+            results.filterNot { item ->
+                item.extension.equals("ts", ignoreCase = true) && normalizeHost(item.url) in m3u8Hosts
+            }
+        } else {
+            results
+        }
+        return NaturalSort.sorted(consolidated) { harvestedNaturalSortKey(it) }
     }
 
+    private fun harvestedNaturalSortKey(item: HarvestedPageLink): String {
+        val lastSeg = runCatching {
+            Uri.decode(Uri.parse(item.url).lastPathSegment.orEmpty())
+        }.getOrDefault("")
+        val primary = if (lastSeg.contains('.') && lastSeg.length >= 3) {
+            LatinText.toAsciiDigits(lastSeg)
+        } else {
+            LatinText.toAsciiDigits(item.label)
+        }
+        val secondary = LatinText.toAsciiDigits(item.label)
+        return "$primary\u0000$secondary\u0000${LatinText.toAsciiDigits(item.url)}"
+    }
     private fun extractExtension(url: String): String {
         if (MagnetUriParser.isMagnetUri(url)) return "magnet"
         val parsed = runCatching { Uri.parse(url) }.getOrNull()
@@ -503,20 +537,22 @@ private fun kindDownloadPriority(kind: HarvestLinkKind): Int = when (kind) {
     HarvestLinkKind.IMAGE -> 1
     HarvestLinkKind.OTHER -> 0
 }
-
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun PageLinkHarvesterSheet(
     links: List<HarvestedPageLink>,
     existingDownloadUrls: Set<String> = emptySet(),
+    probedSizes: Map<String, Long> = emptyMap(),
+    isProbingSizes: Boolean = false,
     onSendToBulkDownload: (List<String>) -> Unit,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val locale = ContextLocale.of(context)
+    val density = LocalDensity.current
+    val configuration = LocalConfiguration.current
     val primaryColor = MaterialTheme.colorScheme.primary
-
     val hasDirectFiles = remember(links) { links.any { it.isDirectFile } }
     var filesOnly by remember(links) { mutableStateOf(hasDirectFiles) }
     var selectedCategory by remember { mutableStateOf(HarvesterCategoryFilter.ALL) }
@@ -612,406 +648,556 @@ fun PageLinkHarvesterSheet(
             lastSelectionAnchorUrl = targetUrl
         }
     }
-
     val hasActiveFilter = selectedExtension != null || selectedCategory != HarvesterCategoryFilter.ALL
+    val chosenOrdered = remember(filteredLinks, selectedUrls) {
+        filteredLinks.filter { it.url in selectedUrls }.map { it.url }
+    }
+    val selectedKnownSizes = remember(chosenOrdered, probedSizes) {
+        chosenOrdered.mapNotNull { url -> probedSizes[url]?.takeIf { it > 0L } }
+    }
+    val selectedTotalBytes = remember(selectedKnownSizes) { selectedKnownSizes.sum() }
+    val hasUnknownSelectedSize = chosenOrdered.size > selectedKnownSizes.size
 
-    ModalBottomSheet(
+    val dismissThresholdPx = with(density) { 96.dp.toPx() }
+    val maxSheetHeight = (configuration.screenHeightDp * 0.86f).dp.coerceAtLeast(360.dp)
+    var handleDragOffsetY by remember { mutableFloatStateOf(0f) }
+    var isDraggingHandle by remember { mutableStateOf(false) }
+    val animatedOffsetY by animateFloatAsState(
+        targetValue = if (isDraggingHandle) handleDragOffsetY else 0f,
+        animationSpec = tween(durationMillis = 160),
+        label = "harvester_handle_drag"
+    )
+    val sheetTranslationY = if (isDraggingHandle) handleDragOffsetY else animatedOffsetY
+
+    Dialog(
         onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+        properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
-        Column(
+        Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 18.dp)
-                .padding(bottom = 18.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.48f))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDismiss
+                ),
+            contentAlignment = Alignment.BottomCenter
         ) {
-            // Header + Range-Fill Button (matching DownloadsScreen) + Select All / Deselect
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = stringResource(R.string.browser_harvester_title),
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = stringResource(
-                            R.string.browser_harvester_subtitle,
-                            LocaleNumbers.integer(locale).format(filteredLinks.size.toLong())
-                        ),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    if (hasRangeGap) {
-                        FilledTonalIconButton(
-                            onClick = {
-                                val firstIdx = selectedIndicesInFiltered.first()
-                                val lastIdx = selectedIndicesInFiltered.last()
-                                val rangeUrls = filteredLinks.subList(firstIdx, lastIdx + 1).map { it.url }
-                                selectedUrls = (selectedUrls + rangeUrls).toCollection(LinkedHashSet())
-                                lastSelectionAnchorUrl = filteredLinks[lastIdx].url
-                            },
-                            modifier = Modifier.size(34.dp)
-                        ) {
-                            HarvesterRangeSelectGlyph(
-                                color = primaryColor,
-                                size = 17.dp
-                            )
-                        }
-                    }
-
-                    TextButton(
-                        onClick = {
-                            if (allVisibleSelected) {
-                                val visibleSet = filteredLinks.map { it.url }.toSet()
-                                selectedUrls = (selectedUrls - visibleSet).toCollection(LinkedHashSet())
-                                lastSelectionAnchorUrl = null
-                            } else {
-                                selectedUrls = (selectedUrls + filteredLinks.map { it.url }).toCollection(LinkedHashSet())
-                                lastSelectionAnchorUrl = filteredLinks.lastOrNull()?.url
-                            }
-                        },
-                        enabled = filteredLinks.isNotEmpty()
-                    ) {
-                        Text(
-                            stringResource(
-                                if (allVisibleSelected) R.string.browser_harvester_deselect
-                                else R.string.action_select_all
-                            )
-                        )
-                    }
-                }
-            }
-
-            // Search bar
             Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
+                shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+                color = MaterialTheme.colorScheme.surface,
+                tonalElevation = 0.dp,
+                shadowElevation = 0.dp,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(40.dp)
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Search,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(17.dp)
+                    .heightIn(max = maxSheetHeight)
+                    .graphicsLayer { translationY = sheetTranslationY }
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {}
                     )
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                ) {
+                    // Dedicated ~48dp top drag handle: ONLY dragging this handle dismisses the sheet.
                     Box(
-                        modifier = Modifier.weight(1f),
-                        contentAlignment = Alignment.CenterStart
-                    ) {
-                        if (searchQuery.isEmpty()) {
-                            Text(
-                                text = stringResource(R.string.browser_harvester_search_hint),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        BasicTextField(
-                            value = searchQuery,
-                            onValueChange = { searchQuery = it },
-                            singleLine = true,
-                            textStyle = MaterialTheme.typography.bodySmall.copy(
-                                color = MaterialTheme.colorScheme.onSurface
-                            ),
-                            cursorBrush = SolidColor(primaryColor),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                    if (searchQuery.isNotEmpty()) {
-                        IconButton(
-                            onClick = { searchQuery = "" },
-                            modifier = Modifier.size(26.dp)
-                        ) {
-                            Icon(Icons.Default.Close, contentDescription = null, modifier = Modifier.size(15.dp))
-                        }
-                    }
-                }
-            }
-
-            // 3-Capsule Smart Filter Row: [All]  [Filter ▾]  [Smart Detected / Active Format]
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                // Capsule 1 (Permanent): All
-                FilterChip(
-                    selected = !hasActiveFilter,
-                    onClick = {
-                        selectedCategory = HarvesterCategoryFilter.ALL
-                        selectedExtension = null
-                    },
-                    shape = RoundedCornerShape(12.dp),
-                    label = { Text(stringResource(R.string.category_all), maxLines = 1) }
-                )
-
-                // Capsule 2 (Permanent): Unified Filter Sheet Trigger
-                Surface(
-                    onClick = { showFilterSheet = true },
-                    shape = RoundedCornerShape(12.dp),
-                    color = if (hasActiveFilter || !filesOnly) {
-                        MaterialTheme.colorScheme.primaryContainer
-                    } else {
-                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
-                    },
-                    border = BorderStroke(
-                        1.dp,
-                        if (hasActiveFilter || !filesOnly) primaryColor.copy(alpha = 0.5f)
-                        else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
-                    ),
-                    modifier = Modifier.height(34.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 11.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        HarvesterFilterSlidersGlyph(
-                            color = if (hasActiveFilter || !filesOnly) primaryColor
-                            else MaterialTheme.colorScheme.onSurfaceVariant,
-                            size = 14.dp
-                        )
-                        Text(
-                            text = stringResource(R.string.downloads_filter_chip),
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = if (hasActiveFilter || !filesOnly) FontWeight.Bold else FontWeight.Medium,
-                            color = if (hasActiveFilter || !filesOnly) MaterialTheme.colorScheme.onPrimaryContainer
-                            else MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1
-                        )
-                        Icon(
-                            imageVector = Icons.Default.KeyboardArrowDown,
-                            contentDescription = null,
-                            tint = if (hasActiveFilter || !filesOnly) primaryColor
-                            else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
-                }
-
-                // Capsule 3 (Dynamic): Active Filter OR Smart Auto-Detected Dominant Format (e.g. RAR (12), MP4 (8))
-                if (selectedExtension != null) {
-                    val count = extensionCounts.firstOrNull { it.first.equals(selectedExtension, true) }?.second ?: filteredLinks.size
-                    FilterChip(
-                        selected = true,
-                        onClick = { selectedExtension = null },
-                        shape = RoundedCornerShape(12.dp),
-                        label = {
-                            Text(
-                                text = BidiText.ltr(
-                                    "${selectedExtension!!.uppercase(Locale.US)} (${LocaleNumbers.integer(locale).format(count.toLong())})"
-                                ),
-                                maxLines = 1
-                            )
-                        },
-                        trailingIcon = {
-                            Icon(Icons.Default.Close, contentDescription = null, modifier = Modifier.size(14.dp))
-                        }
-                    )
-                } else if (selectedCategory != HarvesterCategoryFilter.ALL) {
-                    FilterChip(
-                        selected = true,
-                        onClick = { selectedCategory = HarvesterCategoryFilter.ALL },
-                        shape = RoundedCornerShape(12.dp),
-                        label = { Text(stringResource(harvesterCategoryLabelRes(selectedCategory)), maxLines = 1) },
-                        trailingIcon = {
-                            Icon(Icons.Default.Close, contentDescription = null, modifier = Modifier.size(14.dp))
-                        }
-                    )
-                } else if (smartSuggestedExt != null) {
-                    val (ext, count, _) = smartSuggestedExt
-                    FilterChip(
-                        selected = false,
-                        onClick = {
-                            selectedCategory = HarvesterCategoryFilter.ALL
-                            selectedExtension = ext
-                        },
-                        shape = RoundedCornerShape(12.dp),
-                        label = {
-                            Text(
-                                text = BidiText.ltr(
-                                    "${ext.uppercase(Locale.US)} (${LocaleNumbers.integer(locale).format(count.toLong())})"
-                                ),
-                                maxLines = 1
-                            )
-                        }
-                    )
-                }
-            }
-
-            // Link List (Tap to toggle, Long-Press to range-select between anchor and item)
-            if (filteredLinks.isEmpty()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 28.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = stringResource(R.string.browser_harvester_empty),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            } else {
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 350.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    items(filteredLinks, key = { it.url }) { item ->
-                        val checked = item.url in selectedUrls
-                        val alreadyInDownloads = item.url in existingDownloadUrls
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = if (checked) {
-                                primaryColor.copy(alpha = 0.10f)
-                            } else {
-                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.32f)
-                            },
-                            border = BorderStroke(
-                                1.dp,
-                                if (checked) primaryColor.copy(alpha = 0.45f)
-                                else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
-                            ),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .combinedClickable(
-                                    onClick = {
-                                        if (checked) {
-                                            val next = (selectedUrls - item.url).toCollection(LinkedHashSet())
-                                            selectedUrls = next
-                                            if (lastSelectionAnchorUrl == item.url) {
-                                                lastSelectionAnchorUrl = next.lastOrNull()
-                                            }
-                                        } else {
-                                            selectedUrls = (selectedUrls + item.url).toCollection(LinkedHashSet())
-                                            lastSelectionAnchorUrl = item.url
-                                        }
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .pointerInput(Unit) {
+                                detectVerticalDragGestures(
+                                    onDragStart = { isDraggingHandle = true },
+                                    onVerticalDrag = { change, dragAmount ->
+                                        change.consume()
+                                        handleDragOffsetY = (handleDragOffsetY + dragAmount).coerceAtLeast(0f)
                                     },
-                                    onLongClick = {
-                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        val anchor = lastSelectionAnchorUrl
-                                        if (anchor != null && anchor != item.url && filteredLinks.any { it.url == anchor }) {
-                                            selectRangeBetween(anchor, item.url)
+                                    onDragCancel = {
+                                        isDraggingHandle = false
+                                        handleDragOffsetY = 0f
+                                    },
+                                    onDragEnd = {
+                                        val shouldDismiss = handleDragOffsetY >= dismissThresholdPx
+                                        isDraggingHandle = false
+                                        if (shouldDismiss) {
+                                            onDismiss()
                                         } else {
-                                            selectedUrls = (selectedUrls + item.url).toCollection(LinkedHashSet())
-                                            lastSelectionAnchorUrl = item.url
+                                            handleDragOffsetY = 0f
                                         }
                                     }
                                 )
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(46.dp)
+                                .height(5.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFF0A0A0A))
+                                .border(
+                                    width = 0.8.dp,
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.28f),
+                                    shape = CircleShape
+                                )
+                        )
+                    }
+
+                    // Pinned Header + Search + 3-Capsule Filter Row
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 18.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = stringResource(R.string.browser_harvester_title),
+                                    style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = stringResource(
+                                        R.string.browser_harvester_subtitle,
+                                        LocaleNumbers.integer(locale).format(filteredLinks.size.toLong())
+                                    ),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                if (hasRangeGap) {
+                                    FilledTonalIconButton(
+                                        onClick = {
+                                            val firstIdx = selectedIndicesInFiltered.first()
+                                            val lastIdx = selectedIndicesInFiltered.last()
+                                            val rangeUrls = filteredLinks.subList(firstIdx, lastIdx + 1).map { it.url }
+                                            selectedUrls = (selectedUrls + rangeUrls).toCollection(LinkedHashSet())
+                                            lastSelectionAnchorUrl = filteredLinks[lastIdx].url
+                                        },
+                                        modifier = Modifier.size(34.dp)
+                                    ) {
+                                        HarvesterRangeSelectGlyph(
+                                            color = primaryColor,
+                                            size = 17.dp
+                                        )
+                                    }
+                                }
+
+                                TextButton(
+                                    onClick = {
+                                        if (allVisibleSelected) {
+                                            val visibleSet = filteredLinks.map { it.url }.toSet()
+                                            selectedUrls = (selectedUrls - visibleSet).toCollection(LinkedHashSet())
+                                            lastSelectionAnchorUrl = null
+                                        } else {
+                                            selectedUrls = (selectedUrls + filteredLinks.map { it.url }).toCollection(LinkedHashSet())
+                                            lastSelectionAnchorUrl = filteredLinks.lastOrNull()?.url
+                                        }
+                                    },
+                                    enabled = filteredLinks.isNotEmpty()
+                                ) {
+                                    Text(
+                                        stringResource(
+                                            if (allVisibleSelected) R.string.browser_harvester_deselect
+                                            else R.string.action_select_all
+                                        )
+                                    )
+                                }
+                            }
+                        }
+
+                        // Search bar
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(40.dp)
                         ) {
                             Row(
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    .fillMaxSize()
+                                    .padding(horizontal = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Checkbox(
-                                    checked = checked,
-                                    onCheckedChange = null
+                                Icon(
+                                    imageVector = Icons.Default.Search,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(17.dp)
                                 )
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = BidiText.auto(item.label),
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = LatinText.url(item.url),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    if (alreadyInDownloads) {
+                                Box(
+                                    modifier = Modifier.weight(1f),
+                                    contentAlignment = Alignment.CenterStart
+                                ) {
+                                    if (searchQuery.isEmpty()) {
                                         Text(
-                                            text = stringResource(R.string.browser_harvester_in_downloads),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.Medium,
-                                            color = MaterialTheme.colorScheme.tertiary
+                                            text = stringResource(R.string.browser_harvester_search_hint),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
+                                    BasicTextField(
+                                        value = searchQuery,
+                                        onValueChange = { searchQuery = it },
+                                        singleLine = true,
+                                        textStyle = MaterialTheme.typography.bodySmall.copy(
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        ),
+                                        cursorBrush = SolidColor(primaryColor),
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
                                 }
-                                if (item.extension.isNotBlank()) {
-                                    Surface(
-                                        shape = RoundedCornerShape(8.dp),
-                                        color = primaryColor.copy(alpha = 0.14f)
+                                if (searchQuery.isNotEmpty()) {
+                                    IconButton(
+                                        onClick = { searchQuery = "" },
+                                        modifier = Modifier.size(26.dp)
                                     ) {
+                                        Icon(Icons.Default.Close, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    }
+                                }
+                            }
+                        }
+
+                        // 3-Capsule Smart Filter Row: [All]  [Filter ▾]  [Smart Detected / Active Format]
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            FilterChip(
+                                selected = !hasActiveFilter,
+                                onClick = {
+                                    selectedCategory = HarvesterCategoryFilter.ALL
+                                    selectedExtension = null
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                label = { Text(stringResource(R.string.category_all), maxLines = 1) }
+                            )
+
+                            Surface(
+                                onClick = { showFilterSheet = true },
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (hasActiveFilter || !filesOnly) {
+                                    MaterialTheme.colorScheme.primaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                                },
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (hasActiveFilter || !filesOnly) primaryColor.copy(alpha = 0.5f)
+                                    else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                                ),
+                                modifier = Modifier.height(34.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 11.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    HarvesterFilterSlidersGlyph(
+                                        color = if (hasActiveFilter || !filesOnly) primaryColor
+                                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        size = 14.dp
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.downloads_filter_chip),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = if (hasActiveFilter || !filesOnly) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (hasActiveFilter || !filesOnly) MaterialTheme.colorScheme.onPrimaryContainer
+                                        else MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Default.KeyboardArrowDown,
+                                        contentDescription = null,
+                                        tint = if (hasActiveFilter || !filesOnly) primaryColor
+                                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+
+                            if (selectedExtension != null) {
+                                val count = extensionCounts.firstOrNull { it.first.equals(selectedExtension, true) }?.second ?: filteredLinks.size
+                                FilterChip(
+                                    selected = true,
+                                    onClick = { selectedExtension = null },
+                                    shape = RoundedCornerShape(12.dp),
+                                    label = {
                                         Text(
-                                            text = BidiText.ltr(item.extension.uppercase(Locale.US)),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.Bold,
-                                            color = primaryColor,
-                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                            text = BidiText.ltr(
+                                                "${selectedExtension!!.uppercase(Locale.US)} (${LocaleNumbers.integer(locale).format(count.toLong())})"
+                                            ),
+                                            maxLines = 1
                                         )
+                                    },
+                                    trailingIcon = {
+                                        Icon(Icons.Default.Close, contentDescription = null, modifier = Modifier.size(14.dp))
+                                    }
+                                )
+                            } else if (selectedCategory != HarvesterCategoryFilter.ALL) {
+                                FilterChip(
+                                    selected = true,
+                                    onClick = { selectedCategory = HarvesterCategoryFilter.ALL },
+                                    shape = RoundedCornerShape(12.dp),
+                                    label = { Text(stringResource(harvesterCategoryLabelRes(selectedCategory)), maxLines = 1) },
+                                    trailingIcon = {
+                                        Icon(Icons.Default.Close, contentDescription = null, modifier = Modifier.size(14.dp))
+                                    }
+                                )
+                            } else if (smartSuggestedExt != null) {
+                                val (ext, count, _) = smartSuggestedExt
+                                FilterChip(
+                                    selected = false,
+                                    onClick = {
+                                        selectedCategory = HarvesterCategoryFilter.ALL
+                                        selectedExtension = ext
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    label = {
+                                        Text(
+                                            text = BidiText.ltr(
+                                                "${ext.uppercase(Locale.US)} (${LocaleNumbers.integer(locale).format(count.toLong())})"
+                                            ),
+                                            maxLines = 1
+                                        )
+                                    }
+                                )
+                            }
+                        }
+
+                        if (isProbingSizes) {
+                            LinearProgressIndicator(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(2.dp)
+                                    .clip(CircleShape)
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(8.dp))
+
+                    // Independently scrolling list (zero nested-scroll interference with sheet dismiss)
+                    if (filteredLinks.isEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f, fill = false)
+                                .padding(horizontal = 18.dp, vertical = 28.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = stringResource(R.string.browser_harvester_empty),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f, fill = false)
+                                .padding(horizontal = 18.dp),
+                            contentPadding = PaddingValues(bottom = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            items(filteredLinks, key = { it.url }) { item ->
+                                val checked = item.url in selectedUrls
+                                val alreadyInDownloads = item.url in existingDownloadUrls
+                                val itemSize = probedSizes[item.url]?.takeIf { it > 0L }
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = if (checked) {
+                                        primaryColor.copy(alpha = 0.10f)
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.32f)
+                                    },
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (checked) primaryColor.copy(alpha = 0.45f)
+                                        else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .combinedClickable(
+                                            onClick = {
+                                                if (checked) {
+                                                    val next = (selectedUrls - item.url).toCollection(LinkedHashSet())
+                                                    selectedUrls = next
+                                                    if (lastSelectionAnchorUrl == item.url) {
+                                                        lastSelectionAnchorUrl = next.lastOrNull()
+                                                    }
+                                                } else {
+                                                    selectedUrls = (selectedUrls + item.url).toCollection(LinkedHashSet())
+                                                    lastSelectionAnchorUrl = item.url
+                                                }
+                                            },
+                                            onLongClick = {
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                val anchor = lastSelectionAnchorUrl
+                                                if (anchor != null && anchor != item.url && filteredLinks.any { it.url == anchor }) {
+                                                    selectRangeBetween(anchor, item.url)
+                                                } else {
+                                                    selectedUrls = (selectedUrls + item.url).toCollection(LinkedHashSet())
+                                                    lastSelectionAnchorUrl = item.url
+                                                }
+                                            }
+                                        )
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Checkbox(
+                                            checked = checked,
+                                            onCheckedChange = null
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = BidiText.auto(item.label),
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = LatinText.url(item.url),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            if (alreadyInDownloads) {
+                                                Text(
+                                                    text = stringResource(R.string.browser_harvester_in_downloads),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Medium,
+                                                    color = MaterialTheme.colorScheme.tertiary
+                                                )
+                                            }
+                                        }
+                                        Column(
+                                            horizontalAlignment = Alignment.End,
+                                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                                        ) {
+                                            if (item.extension.isNotBlank()) {
+                                                Surface(
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    color = primaryColor.copy(alpha = 0.14f)
+                                                ) {
+                                                    Text(
+                                                        text = BidiText.ltr(item.extension.uppercase(Locale.US)),
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = primaryColor,
+                                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                                    )
+                                                }
+                                            }
+                                            if (itemSize != null) {
+                                                Text(
+                                                    text = ByteFormat.format(itemSize, locale),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
                         }
                     }
-                }
-            }
 
-            // Send Selected to BulkAddDialog
-            val chosenOrdered = remember(filteredLinks, selectedUrls) {
-                filteredLinks.filter { it.url in selectedUrls }.map { it.url }
-            }
-            Button(
-                onClick = {
-                    onDismiss()
-                    onSendToBulkDownload(chosenOrdered)
-                },
-                enabled = chosenOrdered.isNotEmpty(),
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-            ) {
-                DownloadArrowVectorIcon(
-                    tint = MaterialTheme.colorScheme.onPrimary,
-                    modifier = Modifier.size(16.dp)
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    text = stringResource(
-                        R.string.browser_harvester_send_bulk,
-                        LocaleNumbers.integer(locale).format(chosenOrdered.size.toLong())
-                    ),
-                    fontWeight = FontWeight.Bold
-                )
+                    // Fixed Bottom Footer: Selected Count + Total Size + Send CTA
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(MaterialTheme.colorScheme.surface)
+                            .padding(horizontal = 18.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = BidiText.ltr(
+                                    "${LocaleNumbers.integer(locale).format(chosenOrdered.size.toLong())} / ${LocaleNumbers.integer(locale).format(filteredLinks.size.toLong())}"
+                                ),
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            val sizeSummary = when {
+                                selectedTotalBytes > 0L && hasUnknownSelectedSize ->
+                                    "≈ ${ByteFormat.format(selectedTotalBytes, locale)}"
+                                selectedTotalBytes > 0L ->
+                                    ByteFormat.format(selectedTotalBytes, locale)
+                                isProbingSizes && chosenOrdered.isNotEmpty() -> "…"
+                                else -> "—"
+                            }
+                            Text(
+                                text = sizeSummary,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (selectedTotalBytes > 0L) primaryColor else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+
+                        Button(
+                            onClick = {
+                                onDismiss()
+                                onSendToBulkDownload(chosenOrdered)
+                            },
+                            enabled = chosenOrdered.isNotEmpty(),
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                        ) {
+                            DownloadArrowVectorIcon(
+                                tint = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = stringResource(
+                                    R.string.browser_harvester_send_bulk,
+                                    LocaleNumbers.integer(locale).format(chosenOrdered.size.toLong())
+                                ),
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
             }
         }
     }
-
-    // Unified Filter Sub-Sheet (Scope + Categories + Dynamic Exact Formats)
     if (showFilterSheet) {
         HarvesterFilterSheet(
             filesOnly = filesOnly,

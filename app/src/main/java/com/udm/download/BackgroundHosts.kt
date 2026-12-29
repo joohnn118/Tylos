@@ -577,11 +577,12 @@ class QueueCoordinator @Inject constructor(
                 val appSettings = settings.settings.first()
                 nativeProxyController.configure(appSettings)
                 if (appSettings.wifiOnlyEnabled && !snapshot.isWifi) return@collect
-                if (!smartScheduleController.isAllowedNow()) return@collect
+                val scheduleAllowedNow = smartScheduleController.isAllowedNow()
                 dataQuotaManager.ensureInitialized()
                 if (dataQuotaManager.isExceededForCurrentNetwork()) return@collect
                 val pausedRows = downloadDao.pausedRowsByReason(PauseReason.NETWORK)
                 val eligibleIds = pausedRows.mapNotNull { row ->
+                    if (!scheduleAllowedNow && !row.manualOverride) return@mapNotNull null
                     val torrentTask = torrentDao.getByDownloadId(row.id)
                     val profileWifiOnly = nativeProxyController.siteProfile(row.host)?.wifiOnly == true
                     val wifiOnly = (torrentTask?.wifiOnlyOverride
@@ -637,7 +638,6 @@ class QueueCoordinator @Inject constructor(
                 startHour = appSettings.quietHoursStartHour,
                 endHour = appSettings.quietHoursEndHour
             )
-
             val scheduleAllowed = !appSettings.smartScheduleEnabled || smartScheduleController.isWithinWindow(
                 nowMs = now,
                 startHour = appSettings.smartScheduleStartHour,
@@ -646,12 +646,14 @@ class QueueCoordinator @Inject constructor(
                 endMinute = appSettings.smartScheduleEndMinute
             )
 
+            val hasManualOverrideWork = downloadDao.manualOverrideRunnableCount(now) > 0
             if (!scheduleAllowed) {
-                pausedBySchedule = true
-                downloadDao.pauseAllQueuedWithReason(PauseReason.SCHEDULE_WINDOW)
-                if (activeJobs.isEmpty()) break
-                queueWakeSignal.awaitWakeOrTimeout(500L)
-                continue
+                downloadDao.pauseNonManualQueuedForSchedule()
+                if (!hasManualOverrideWork && activeJobs.isEmpty()) {
+                    pausedBySchedule = true
+                    break
+                }
+                pausedBySchedule = !hasManualOverrideWork
             } else {
                 pausedBySchedule = false
             }
@@ -669,7 +671,13 @@ class QueueCoordinator @Inject constructor(
             val slots = (appSettings.maxConcurrentDownloads - activeJobs.size).coerceAtLeast(0)
 
             if (slots > 0) {
-                val candidates = downloadDao.nextDispatchable(now, slots)
+                val restrictToManualOnly = !scheduleAllowed ||
+                        (appSettings.smartScheduleEnabled && hasManualOverrideWork)
+                val candidates = if (restrictToManualOnly) {
+                    downloadDao.nextManualOverrideDispatchable(now, slots)
+                } else {
+                    downloadDao.nextDispatchable(now, slots)
+                }
                 for (item in candidates) {
                     val isScheduledAuto = item.scheduledAt != null &&
                             item.scheduleMode == ScheduleMode.AUTO_CONSTRAINED
@@ -759,8 +767,9 @@ class TransferForegroundService : Service() {
     private var mainJob: Job? = null
     private var notifJob: Job? = null
     private var startedAtMillis: Long = 0L
-
     private val powerLockGuard = Any()
+    private val notifGuard = Any()
+    private val notificationsActive = AtomicBoolean(false)
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private var lastWakeAcquireElapsed: Long = 0L
@@ -784,6 +793,7 @@ class TransferForegroundService : Service() {
             return START_NOT_STICKY
         }
         hostToken = token
+        notificationsActive.set(true)
         startedAtMillis = System.currentTimeMillis()
 
         val cs = CoroutineScope(SupervisorJob() + dispatchers.io)
@@ -791,7 +801,7 @@ class TransferForegroundService : Service() {
 
         notifJob = stateProvider.stream()
             .onEach { state ->
-                if (hostToken == null) {
+                if (!notificationsActive.get() || hostToken == null) {
                     releaseTransferLocks()
                     return@onEach
                 }
@@ -800,10 +810,13 @@ class TransferForegroundService : Service() {
                 } else {
                     releaseTransferLocks()
                 }
-                runCatching {
-                    val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-                    if (state.activeCount > 0 || state.items.isNotEmpty()) {
-                        nm.notify(TransferNotifier.NOTIFICATION_ID, notifier.build(state))
+                synchronized(notifGuard) {
+                    if (!notificationsActive.get() || hostToken == null) return@synchronized
+                    runCatching {
+                        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                        if (state.activeCount > 0 && state.items.isNotEmpty()) {
+                            nm.notify(TransferNotifier.NOTIFICATION_ID, notifier.build(state))
+                        }
                     }
                 }
             }
@@ -816,14 +829,17 @@ class TransferForegroundService : Service() {
                 releaseTransferLocks()
             }
             recordRuntime()
-            notifJob?.cancel()
+            notificationsActive.set(false)
+            notifJob?.cancelAndJoin()
             hostCoordinator.release(token)
             hostToken = null
             val hasPendingWork = outcome.moreWorkRemains
-            ServiceCompat.stopForeground(this@TransferForegroundService, ServiceCompat.STOP_FOREGROUND_REMOVE)
-            runCatching {
-                val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-                nm.cancel(TransferNotifier.NOTIFICATION_ID)
+            synchronized(notifGuard) {
+                ServiceCompat.stopForeground(this@TransferForegroundService, ServiceCompat.STOP_FOREGROUND_REMOVE)
+                runCatching {
+                    val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                    nm.cancel(TransferNotifier.NOTIFICATION_ID)
+                }
             }
             stopSelf(startId)
             if (hasPendingWork) {
@@ -832,7 +848,6 @@ class TransferForegroundService : Service() {
         }
         return START_NOT_STICKY
     }
-
     private fun startAsForeground(notification: Notification, startId: Int): Boolean {
         return runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -878,6 +893,7 @@ class TransferForegroundService : Service() {
             RedactingLogger.w(TAG, "Checkpoint exceeded 500ms: ${elapsedMs}ms")
         }
         releaseTransferLocks()
+        notificationsActive.set(false)
         notifJob?.cancel()
         mainJob?.cancel()
         serviceScope?.cancel()
@@ -885,23 +901,31 @@ class TransferForegroundService : Service() {
         hostToken = null
 
         scheduling.enqueueDeferredOrchestration()
-        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
-        runCatching {
-            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            nm.cancel(TransferNotifier.NOTIFICATION_ID)
+        synchronized(notifGuard) {
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+            runCatching {
+                val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                nm.cancel(TransferNotifier.NOTIFICATION_ID)
+            }
         }
         stopSelf(startId)
     }
 
     override fun onDestroy() {
+        notificationsActive.set(false)
         releaseTransferLocks()
         notifJob?.cancel()
         hostToken?.let { hostCoordinator.release(it) }
         hostToken = null
         serviceScope?.cancel()
+        synchronized(notifGuard) {
+            runCatching {
+                val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                nm.cancel(TransferNotifier.NOTIFICATION_ID)
+            }
+        }
         super.onDestroy()
     }
-
     override fun onBind(intent: Intent?): IBinder? = null
 
     private fun acquireTransferLocks() {
@@ -985,7 +1009,8 @@ class TransferJobService : JobService() {
     @Inject lateinit var notifier: TransferNotifier
     @Inject lateinit var stateProvider: NotificationStateProvider
     @Inject lateinit var dispatchers: AppDispatchers
-
+    private val notifGuard = Any()
+    private val notificationsActive = AtomicBoolean(false)
     private var jobScope: CoroutineScope? = null
     private var hostToken: String? = null
     private var mainJob: Job? = null
@@ -998,6 +1023,7 @@ class TransferJobService : JobService() {
             return false
         }
         hostToken = token
+        notificationsActive.set(true)
 
         notifier.ensureChannel()
         runCatching {
@@ -1005,7 +1031,7 @@ class TransferJobService : JobService() {
                 params,
                 TransferNotifier.NOTIFICATION_ID,
                 notifier.buildInitial(),
-                JOB_END_NOTIFICATION_POLICY_DETACH
+                JOB_END_NOTIFICATION_POLICY_REMOVE
             )
         }.onFailure { RedactingLogger.w(TAG, "setNotification failed: ${it.javaClass.simpleName}") }
 
@@ -1014,18 +1040,21 @@ class TransferJobService : JobService() {
 
         notifJob = stateProvider.stream()
             .onEach { state ->
-                if (hostToken == null) return@onEach
-                runCatching {
-                    val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-                    if (state.activeCount == 0 && state.items.isEmpty()) {
-                        nm.cancel(TransferNotifier.NOTIFICATION_ID)
-                    } else {
-                        setNotification(
-                            params,
-                            TransferNotifier.NOTIFICATION_ID,
-                            notifier.build(state),
-                            JOB_END_NOTIFICATION_POLICY_DETACH
-                        )
+                if (!notificationsActive.get() || hostToken == null) return@onEach
+                synchronized(notifGuard) {
+                    if (!notificationsActive.get() || hostToken == null) return@synchronized
+                    runCatching {
+                        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                        if (state.activeCount == 0 && state.items.isEmpty()) {
+                            nm.cancel(TransferNotifier.NOTIFICATION_ID)
+                        } else if (state.activeCount > 0 && state.items.isNotEmpty()) {
+                            setNotification(
+                                params,
+                                TransferNotifier.NOTIFICATION_ID,
+                                notifier.build(state),
+                                JOB_END_NOTIFICATION_POLICY_REMOVE
+                            )
+                        }
                     }
                 }
             }
@@ -1033,13 +1062,16 @@ class TransferJobService : JobService() {
 
         mainJob = cs.launch {
             val outcome = coordinator.drainQueue(cs, ExecutionHost.USER_INITIATED_JOB)
-            notifJob?.cancel()
+            notificationsActive.set(false)
+            notifJob?.cancelAndJoin()
             hostCoordinator.release(token)
             hostToken = null
             val hasPendingWork = outcome.moreWorkRemains
-            runCatching {
-                val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-                nm.cancel(TransferNotifier.NOTIFICATION_ID)
+            synchronized(notifGuard) {
+                runCatching {
+                    val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                    nm.cancel(TransferNotifier.NOTIFICATION_ID)
+                }
             }
             jobFinished(params, hasPendingWork)
             if (hasPendingWork) {
@@ -1050,6 +1082,7 @@ class TransferJobService : JobService() {
     }
 
     override fun onStopJob(params: JobParameters): Boolean {
+        notificationsActive.set(false)
         notifJob?.cancel()
         val workRemains = runBlocking(dispatchers.io) {
             withTimeoutOrNull(450L) {
@@ -1060,13 +1093,14 @@ class TransferJobService : JobService() {
         jobScope?.cancel()
         hostToken?.let { hostCoordinator.release(it) }
         hostToken = null
-        runCatching {
-            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            nm.cancel(TransferNotifier.NOTIFICATION_ID)
+        synchronized(notifGuard) {
+            runCatching {
+                val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                nm.cancel(TransferNotifier.NOTIFICATION_ID)
+            }
         }
         return workRemains
     }
-
     private companion object {
         const val TAG = "UidtHost"
     }
@@ -1200,7 +1234,6 @@ interface WorkerEntryPoint {
     fun stagingManager(): com.udm.storage.StagingManager
     fun publisher(): com.udm.storage.Publisher
 }
-
 class OrchestrationWorker(
     appContext: Context,
     params: WorkerParameters
@@ -1208,13 +1241,13 @@ class OrchestrationWorker(
     override suspend fun doWork(): Result {
         val ep = EntryPointAccessors.fromApplication(applicationContext, WorkerEntryPoint::class.java)
         val now = System.currentTimeMillis()
-        if (!ep.smartScheduleController().isAllowedNow(now)) return Result.success()
+        val hasManualOverride = ep.downloadDao().manualOverrideRunnableCount(now) > 0
+        if (!hasManualOverride && !ep.smartScheduleController().isAllowedNow(now)) return Result.success()
         if (ep.downloadDao().runnableWorkCount(now) == 0) return Result.success()
         ep.hostLauncher().ensureHostRunning()
         return Result.success()
     }
 }
-
 class DeferredPromptWorker(
     appContext: Context,
     params: WorkerParameters
@@ -1274,19 +1307,19 @@ class DeferredPromptWorker(
         return Result.success()
     }
 }
-
 class DeferredQueueWorker(
     appContext: Context,
     params: WorkerParameters
 ) : CoroutineWorker(appContext, params) {
     override suspend fun doWork(): Result {
         val ep = EntryPointAccessors.fromApplication(applicationContext, WorkerEntryPoint::class.java)
-        if (!ep.smartScheduleController().isAllowedNow()) return Result.success()
+        val now = System.currentTimeMillis()
+        val hasManualOverride = ep.downloadDao().manualOverrideRunnableCount(now) > 0
+        if (!hasManualOverride && !ep.smartScheduleController().isAllowedNow(now)) return Result.success()
         ep.hostLauncher().ensureHostRunning()
         return Result.success()
     }
 }
-
 class MaintenanceWorker(
     appContext: Context,
     params: WorkerParameters

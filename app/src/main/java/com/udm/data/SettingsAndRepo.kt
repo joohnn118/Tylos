@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.*
 import androidx.datastore.preferences.preferencesDataStore
 import com.udm.common.*
 import com.udm.download.ActiveTransferRegistry
+import com.udm.download.MetadataProbeQueue
 import com.udm.download.TransferHostLauncherImpl
 import com.udm.download.TransientCredentialStore
 import com.udm.storage.SmartAutoRenamer
@@ -58,7 +59,7 @@ data class AppSettings(
     val layoutDensity: LayoutDensity = LayoutDensity.STANDARD,
     val animationLevel: AnimationLevel = AnimationLevel.FULL,
     val cornerStyle: CornerStyle = CornerStyle.ROUND,
-    val progressStyle: ProgressStyle = ProgressStyle.LIVING_STREAMS,
+    val progressStyle: ProgressStyle = ProgressStyle.CLASSIC_BAR,
     val logRetentionPolicy: LogRetentionPolicy = LogRetentionPolicy.THIRTY_DAYS,
     val browserHistoryRetentionDays: Int = 30,
     val advisoryDataSyncMillisToday: Long = 0L,
@@ -99,7 +100,6 @@ data class AppSettings(
     val browserJavaScriptEnabled: Boolean = true,
     val browserDesktopDefault: Boolean = false,
     val browserShieldAllowlist: Set<String> = emptySet(),
-    // Tylos Browser 2.0 - Start Page & Speed Dial
     val browserStartBgMode: String = "GRADIENT",
     val browserStartGradientId: String = "OCEANIC",
     val browserStartCustomColorHex: String = "",
@@ -124,9 +124,12 @@ data class AppSettings(
     val torrentWifiOnly: Boolean = false,
     val torrentMaxConnections: Int = 100,
     val torrentSequentialDownloadDefault: Boolean = false,
-    val autoCloseOnComplete: Boolean = false
+    val autoCloseOnComplete: Boolean = false,
+    val completionSoundEnabled: Boolean = false,
+    val completionVibrateEnabled: Boolean = false,
+    val analyticsResetAtMs: Long = 0L,
+    val groupRelatedDownloads: Boolean = false
 ) {
-
     companion object {
         const val DEFAULT_WIFI_CAP_BYTES = 5L * 1024L * 1024L * 1024L
         const val DEFAULT_CELLULAR_CAP_BYTES = 1L * 1024L * 1024L * 1024L
@@ -232,6 +235,10 @@ class SettingsDataStore @Inject constructor(
         val TORRENT_MAX_CONNECTIONS = intPreferencesKey("torrent_max_connections")
         val TORRENT_SEQUENTIAL_DEFAULT = booleanPreferencesKey("torrent_sequential_default")
         val AUTO_CLOSE_ON_COMPLETE = booleanPreferencesKey("auto_close_on_complete")
+        val COMPLETION_SOUND_ENABLED = booleanPreferencesKey("completion_sound_enabled")
+        val COMPLETION_VIBRATE_ENABLED = booleanPreferencesKey("completion_vibrate_enabled")
+        val ANALYTICS_RESET_AT = longPreferencesKey("analytics_reset_at")
+        val GROUP_RELATED_DOWNLOADS = booleanPreferencesKey("group_related_downloads")
     }
     data class FgsQuota(val windowStart: Long, val runtimeMs24h: Long)
 
@@ -269,7 +276,7 @@ class SettingsDataStore @Inject constructor(
             layoutDensity = p[Keys.LAYOUT_DENSITY]?.let { runCatching { LayoutDensity.valueOf(it) }.getOrNull() } ?: LayoutDensity.STANDARD,
             animationLevel = p[Keys.ANIMATION_LEVEL]?.let { runCatching { AnimationLevel.valueOf(it) }.getOrNull() } ?: AnimationLevel.FULL,
             cornerStyle = p[Keys.CORNER_STYLE]?.let { runCatching { CornerStyle.valueOf(it) }.getOrNull() } ?: CornerStyle.ROUND,
-            progressStyle = p[Keys.PROGRESS_STYLE]?.let { runCatching { ProgressStyle.valueOf(it) }.getOrNull() } ?: ProgressStyle.LIVING_STREAMS,
+            progressStyle = p[Keys.PROGRESS_STYLE]?.let { runCatching { ProgressStyle.valueOf(it) }.getOrNull() } ?: ProgressStyle.CLASSIC_BAR,
             logRetentionPolicy = p[Keys.LOG_RETENTION]?.let { runCatching { LogRetentionPolicy.valueOf(it) }.getOrNull() } ?: LogRetentionPolicy.THIRTY_DAYS,
             browserHistoryRetentionDays = p[Keys.HISTORY_RETENTION] ?: 30,
             advisoryDataSyncMillisToday = p[Keys.DATASYNC_MILLIS] ?: 0L,
@@ -332,7 +339,11 @@ class SettingsDataStore @Inject constructor(
             torrentWifiOnly = p[Keys.TORRENT_WIFI_ONLY] ?: false,
             torrentMaxConnections = (p[Keys.TORRENT_MAX_CONNECTIONS] ?: 100).coerceIn(20, 300),
             torrentSequentialDownloadDefault = p[Keys.TORRENT_SEQUENTIAL_DEFAULT] ?: false,
-            autoCloseOnComplete = p[Keys.AUTO_CLOSE_ON_COMPLETE] ?: false
+            autoCloseOnComplete = p[Keys.AUTO_CLOSE_ON_COMPLETE] ?: false,
+            completionSoundEnabled = p[Keys.COMPLETION_SOUND_ENABLED] ?: false,
+            completionVibrateEnabled = p[Keys.COMPLETION_VIBRATE_ENABLED] ?: false,
+            analyticsResetAtMs = (p[Keys.ANALYTICS_RESET_AT] ?: 0L).coerceAtLeast(0L),
+            groupRelatedDownloads = p[Keys.GROUP_RELATED_DOWNLOADS] ?: false
         )
     }
     // Tylos Browser 2.0
@@ -521,7 +532,9 @@ class SettingsDataStore @Inject constructor(
     suspend fun setCalendarSystem(system: CalendarSystem) = edit { it[Keys.CALENDAR] = system.name }
     suspend fun setClipboardMonitor(enabled: Boolean) = edit { it[Keys.CLIPBOARD_MONITOR] = enabled }
     suspend fun setAutoCloseOnComplete(enabled: Boolean) = edit { it[Keys.AUTO_CLOSE_ON_COMPLETE] = enabled }
-
+    suspend fun setCompletionSoundEnabled(enabled: Boolean) = edit { it[Keys.COMPLETION_SOUND_ENABLED] = enabled }
+    suspend fun setCompletionVibrateEnabled(enabled: Boolean) = edit { it[Keys.COMPLETION_VIBRATE_ENABLED] = enabled }
+    suspend fun setAnalyticsResetAt(epochMs: Long) = edit { it[Keys.ANALYTICS_RESET_AT] = epochMs.coerceAtLeast(0L) }
     suspend fun setActiveTheme(id: String) = edit { it[Keys.ACTIVE_THEME_ID] = id }
     suspend fun setThemeMode(mode: ThemeMode) = edit { it[Keys.THEME_MODE] = mode.name }
     suspend fun setUsePersianFont(use: Boolean) = edit { it[Keys.USE_PERSIAN_FONT] = use }
@@ -554,9 +567,9 @@ class SettingsDataStore @Inject constructor(
         }
         return startAssigned
     }
-
     suspend fun resetAutoRenameCounter() = edit { it[Keys.AUTO_RENAME_COUNTER] = 1 }
     suspend fun setFolderRoutingEnabled(enabled: Boolean) = edit { it[Keys.FOLDER_ROUTING_ENABLED] = enabled }
+    suspend fun setGroupRelatedDownloads(enabled: Boolean) = edit { it[Keys.GROUP_RELATED_DOWNLOADS] = enabled }
 
     // Data Cap Manager (separate Wi-Fi & Cellular caps)
     suspend fun setWifiCapEnabled(enabled: Boolean) = edit { it[Keys.WIFI_CAP_ENABLED] = enabled }
@@ -714,7 +727,6 @@ class HostLauncherRegistry @Inject constructor(
         target.ensureHostRunning()
     }
 }
-
 @Singleton
 class DownloadRepository @Inject constructor(
     private val dao: DownloadDao,
@@ -723,7 +735,8 @@ class DownloadRepository @Inject constructor(
     private val credentialStore: TransientCredentialStore,
     private val activeCalls: ActiveTransferRegistry,
     private val hostLauncher: HostLauncherRegistry,
-    private val queueWakeSignal: QueueWakeSignal
+    private val queueWakeSignal: QueueWakeSignal,
+    private val metadataProbeQueue: MetadataProbeQueue
 ) {
     data class BatchEnqueueItem(
         val entity: DownloadEntity,
@@ -764,18 +777,29 @@ class DownloadRepository @Inject constructor(
         rawCookie: String? = null,
         startImmediately: Boolean = true
     ): Long {
-        val id = dao.insert(entity)
+        val orderedEntity = if (entity.queueOrder == entity.createdAt) {
+            val nextOrder = maxOf(entity.createdAt, dao.maxQueueOrder() + 1L)
+            entity.copy(queueOrder = nextOrder)
+        } else {
+            entity
+        }
+        val id = dao.insert(orderedEntity)
         if (!userAgent.isNullOrBlank() || !referer.isNullOrBlank() || !rawCookie.isNullOrBlank()) {
             credentialStore.store(
                 downloadId = id,
-                url = entity.url,
+                url = orderedEntity.url,
                 userAgent = userAgent,
                 referer = referer,
                 cookieHeader = rawCookie
             )
         }
-        if (startImmediately && entity.status == DownloadStatus.QUEUED && entity.scheduledAt == null) {
+        if (startImmediately && orderedEntity.status == DownloadStatus.QUEUED && orderedEntity.scheduledAt == null) {
             hostLauncher.ensureHostRunning()
+        }
+        if ((orderedEntity.status == DownloadStatus.PAUSED || orderedEntity.status == DownloadStatus.QUEUED) &&
+            orderedEntity.totalBytes == null
+        ) {
+            metadataProbeQueue.enqueue(listOf(id))
         }
         return id
     }
@@ -786,6 +810,7 @@ class DownloadRepository @Inject constructor(
     ): List<Long> {
         if (items.isEmpty()) return emptyList()
         val ids = dao.insertAll(items.map { it.entity })
+        val probeIds = ArrayList<Long>()
         items.forEachIndexed { idx, item ->
             val id = ids[idx]
             if (!item.userAgent.isNullOrBlank() || !item.referer.isNullOrBlank() || !item.rawCookie.isNullOrBlank()) {
@@ -797,12 +822,20 @@ class DownloadRepository @Inject constructor(
                     cookieHeader = item.rawCookie
                 )
             }
+            if ((item.entity.status == DownloadStatus.PAUSED || item.entity.status == DownloadStatus.QUEUED) &&
+                item.entity.totalBytes == null
+            ) {
+                probeIds += id
+            }
         }
         val hasRunnable = items.any {
             it.entity.status == DownloadStatus.QUEUED && it.entity.scheduledAt == null
         }
         if (startImmediately && hasRunnable) {
             hostLauncher.ensureHostRunning()
+        }
+        if (probeIds.isNotEmpty()) {
+            metadataProbeQueue.enqueue(probeIds)
         }
         return ids
     }
@@ -822,12 +855,11 @@ class DownloadRepository @Inject constructor(
         }
         return pausedQueued + pausedActive
     }
-
-    suspend fun resumeMany(ids: Collection<Long>): Int {
+    suspend fun resumeMany(ids: Collection<Long>, manualOverride: Boolean = true): Int {
         if (ids.isEmpty()) return 0
         var resumed = 0
         ids.distinct().chunked(500).forEach { chunk ->
-            resumed += dao.prepareForResumeByIds(chunk)
+            resumed += dao.prepareForResumeByIds(chunk, manualOverride)
         }
         if (resumed > 0) {
             hostLauncher.ensureHostRunning()
@@ -854,11 +886,11 @@ class DownloadRepository @Inject constructor(
         }
         return pausedQueued + pausedActive
     }
-    suspend fun resumeAllPaused(includeScheduled: Boolean = false): Int {
+    suspend fun resumeAllPaused(includeScheduled: Boolean = false, manualOverride: Boolean = false): Int {
         val resumed = if (includeScheduled) {
-            dao.resumeAllPaused()
+            dao.resumeAllPaused(manualOverride)
         } else {
-            dao.resumeAllUserPaused()
+            dao.resumeAllUserPaused(manualOverride)
         }
         if (resumed > 0) {
             hostLauncher.ensureHostRunning()
@@ -907,9 +939,8 @@ class DownloadRepository @Inject constructor(
             activeCalls.cancelAll(id)
         }
     }
-
-    suspend fun resume(id: Long) {
-        if (dao.prepareForResume(id) > 0) {
+    suspend fun resume(id: Long, manualOverride: Boolean = true) {
+        if (dao.prepareForResume(id, manualOverride) > 0) {
             hostLauncher.ensureHostRunning()
         }
     }
@@ -934,20 +965,20 @@ class DownloadRepository @Inject constructor(
 
 
     suspend fun start(id: Long) = command(id, RequestedAction.START)
-    suspend fun revalidate(id: Long) {
-        if (dao.requestRevalidate(id) > 0) hostLauncher.ensureHostRunning()
+    suspend fun revalidate(id: Long, manualOverride: Boolean = true) {
+        if (dao.requestRevalidate(id, manualOverride) > 0) hostLauncher.ensureHostRunning()
     }
 
-    suspend fun restart(id: Long) {
-        if (dao.requestRestart(id) > 0) hostLauncher.ensureHostRunning()
+    suspend fun restart(id: Long, manualOverride: Boolean = true) {
+        if (dao.requestRestart(id, manualOverride) > 0) hostLauncher.ensureHostRunning()
     }
 
     fun observeRecoveryItems(): Flow<List<DownloadEntity>> = dao.observeRecoveryItems()
 
     fun observeDistinctCategories(): Flow<List<FileCategory>> = dao.observeDistinctCategories()
 
-    suspend fun retry(id: Long) {
-        if (dao.requestRetry(id) > 0) hostLauncher.ensureHostRunning()
+    suspend fun retry(id: Long, manualOverride: Boolean = true) {
+        if (dao.requestRetry(id, manualOverride) > 0) hostLauncher.ensureHostRunning()
     }
 
     suspend fun refreshUrl(id: Long, newUrl: String, newHost: String, newPath: String) {

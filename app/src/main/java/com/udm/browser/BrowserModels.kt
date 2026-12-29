@@ -2,9 +2,11 @@ package com.udm.browser
 
 import android.net.Uri
 import android.os.Bundle
+import android.webkit.CookieManager
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import com.udm.common.BundleParceling
+import com.udm.network.OriginScope
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -47,12 +49,10 @@ enum class AdBlockLevel {
             entries.firstOrNull { it.name.equals(id, ignoreCase = true) } ?: STANDARD
     }
 }
-
 enum class StartBgMode {
     GRADIENT,
     WALLPAPER,
     SOLID;
-
     companion object {
         fun fromId(id: String): StartBgMode =
             entries.firstOrNull { it.name.equals(id, ignoreCase = true) } ?: GRADIENT
@@ -144,12 +144,18 @@ data class ClosedTabUndoRecord(
     val tab: BrowserTabUiState,
     val index: Int
 )
-
 data class FindInPageState(
     val isVisible: Boolean = false,
     val query: String = "",
     val activeMatchOrdinal: Int = 0,
     val numberOfMatches: Int = 0
+)
+
+data class BlockedRedirectNotice(
+    val tabKey: String,
+    val url: String,
+    val host: String,
+    val atMs: Long = System.currentTimeMillis()
 )
 data class InterceptedDownload(
     val url: String,
@@ -158,9 +164,30 @@ data class InterceptedDownload(
     val referer: String?,
     val originHost: String?,
     val cookie: String?,
-    val isPrivate: Boolean
+    val isPrivate: Boolean,
+    val originPageUrl: String? = null
 )
 
+data class BrowserSessionSnapshot(
+    val originPageUrl: String?,
+    val referer: String?,
+    val userAgent: String?,
+    val cookiesByUrl: Map<String, String> = emptyMap()
+)
+
+fun captureFrozenCookie(targetUrl: String, pageUrl: String? = null): String? {
+    val cm = runCatching { CookieManager.getInstance() }.getOrNull() ?: return null
+    val direct = runCatching { cm.getCookie(targetUrl) }.getOrNull()?.trim()?.takeIf { it.isNotEmpty() }
+    if (direct != null) return direct
+    if (!pageUrl.isNullOrBlank()) {
+        val targetDomain = OriginScope.registrableDomain(targetUrl)
+        val pageDomain = OriginScope.registrableDomain(pageUrl)
+        if (targetDomain != null && targetDomain == pageDomain) {
+            return runCatching { cm.getCookie(pageUrl) }.getOrNull()?.trim()?.takeIf { it.isNotEmpty() }
+        }
+    }
+    return null
+}
 data class WebLongPressTarget(
     val linkUrl: String? = null,
     val imageUrl: String? = null,

@@ -27,7 +27,7 @@ import javax.inject.Singleton
         BrowserTabEntity::class,
         TorrentTaskEntity::class
     ],
-    version = 5,
+    version = 8,
     exportSchema = true
 )
 @TypeConverters(Converters::class)
@@ -195,7 +195,6 @@ abstract class UdmDatabase : RoomDatabase() {
                 )
             }
         }
-
         val MIGRATION_4_5 = object : Migration(4, 5) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE `download` ADD COLUMN `queueOrder` INTEGER NOT NULL DEFAULT 0")
@@ -204,7 +203,37 @@ abstract class UdmDatabase : RoomDatabase() {
             }
         }
 
-        val MIGRATIONS: Array<Migration> = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `download` ADD COLUMN `manualOverride` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `download` ADD COLUMN `proxyMode` TEXT NOT NULL DEFAULT 'DEFAULT'")
+                db.execSQL("ALTER TABLE `download` ADD COLUMN `proxyHost` TEXT")
+                db.execSQL("ALTER TABLE `download` ADD COLUMN `proxyPort` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `download` ADD COLUMN `proxyUsername` TEXT")
+                db.execSQL("ALTER TABLE `download` ADD COLUMN `proxyPasswordBlob` TEXT")
+            }
+        }
+        val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `download` ADD COLUMN `activeDurationMs` INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
+        val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `download` ADD COLUMN `originPageUrl` TEXT")
+            }
+        }
+
+        val MIGRATIONS: Array<Migration> = arrayOf(
+            MIGRATION_1_2,
+            MIGRATION_2_3,
+            MIGRATION_3_4,
+            MIGRATION_4_5,
+            MIGRATION_5_6,
+            MIGRATION_6_7,
+            MIGRATION_7_8
+        )
     }
 }
 

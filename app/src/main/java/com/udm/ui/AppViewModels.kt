@@ -1,6 +1,7 @@
 package com.udm.ui
 
 import android.content.ActivityNotFoundException
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -32,6 +33,8 @@ import com.udm.download.AddDownloadUseCase
 import com.udm.download.ProgressAggregator
 import com.udm.download.VerifyFileUseCase
 import android.webkit.HttpAuthHandler
+import com.udm.network.AppUpdateCheckResult
+import com.udm.network.AppUpdateChecker
 import com.udm.network.CapabilityProber
 import com.udm.network.NetworkModule
 import com.udm.network.NativeProxyController
@@ -50,6 +53,7 @@ import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.Calendar
 import java.util.Locale
 import javax.inject.Inject
 import com.udm.download.DataQuotaManager
@@ -76,12 +80,18 @@ data class DownloadsQueueStats(
 ) {
     val activeOrQueuedCount: Int get() = activeCount + queuedCount
 }
-
 enum class FileSortOrder(@StringRes val labelRes: Int) {
     DATE_DESC(R.string.files_sort_date_desc),
     NAME_ASC(R.string.files_sort_name_asc),
     NAME_DESC(R.string.files_sort_name_desc),
     SIZE_DESC(R.string.files_sort_size_desc)
+}
+
+enum class AnalyticsTimeRange {
+    TODAY,
+    SEVEN_DAYS,
+    THIRTY_DAYS,
+    ALL
 }
 
 sealed interface ProxyTestUiState {
@@ -91,6 +101,20 @@ sealed interface ProxyTestUiState {
     data class Error(val message: String) : ProxyTestUiState
 }
 
+sealed interface AppUpdateUiState {
+    data object Idle : AppUpdateUiState
+    data object Checking : AppUpdateUiState
+    data class UpToDate(val currentVersion: String) : AppUpdateUiState
+    data class Available(
+        val latestVersion: String,
+        val releaseNotes: String,
+        val apkUrl: String?,
+        val apkFileName: String,
+        val apkSizeBytes: Long,
+        val releasePageUrl: String
+    ) : AppUpdateUiState
+    data class Error(val message: String) : AppUpdateUiState
+}
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @HiltViewModel
@@ -122,6 +146,7 @@ class TylosViewModel @Inject constructor(
     private val floatingSpeedOverlayController: FloatingSpeedOverlayController,
     private val torrentDao: TorrentDao,
     private val torrentSessionManager: TorrentSessionManager,
+    private val appUpdateChecker: AppUpdateChecker,
     private val dispatchers: AppDispatchers
 ) : ViewModel() {
     val settings: StateFlow<AppSettings> = settingsDataStore.settings
@@ -132,6 +157,51 @@ class TylosViewModel @Inject constructor(
     val proxyTestState: StateFlow<ProxyTestUiState> = _proxyTestState.asStateFlow()
     private var proxyTestJob: Job? = null
 
+    private val _appUpdateState = MutableStateFlow<AppUpdateUiState>(AppUpdateUiState.Idle)
+    val appUpdateState: StateFlow<AppUpdateUiState> = _appUpdateState.asStateFlow()
+    private var appUpdateJob: Job? = null
+
+    fun checkForAppUpdate() {
+        appUpdateJob?.cancel()
+        _appUpdateState.value = AppUpdateUiState.Checking
+        appUpdateJob = viewModelScope.launch {
+            when (val result = appUpdateChecker.checkLatestRelease()) {
+                is AppUpdateCheckResult.UpToDate -> {
+                    _appUpdateState.value = AppUpdateUiState.UpToDate(result.currentVersion)
+                }
+                is AppUpdateCheckResult.UpdateAvailable -> {
+                    _appUpdateState.value = AppUpdateUiState.Available(
+                        latestVersion = result.latestVersion,
+                        releaseNotes = result.releaseNotes,
+                        apkUrl = result.apkUrl,
+                        apkFileName = result.apkFileName,
+                        apkSizeBytes = result.apkSizeBytes,
+                        releasePageUrl = result.releasePageUrl
+                    )
+                }
+                AppUpdateCheckResult.NotConfigured -> {
+                    _appUpdateState.value = AppUpdateUiState.Error(
+                        context.getString(R.string.update_repo_not_configured)
+                    )
+                }
+                is AppUpdateCheckResult.Failed -> {
+                    _appUpdateState.value = AppUpdateUiState.Error(
+                        context.getString(R.string.update_check_failed, result.message)
+                    )
+                }
+            }
+        }
+    }
+
+    fun downloadAppUpdate(apkUrl: String, fileName: String) {
+        enqueueDownload(
+            rawUrl = apkUrl,
+            customFileName = fileName,
+            enqueueMode = EnqueueMode.START_NOW,
+            forceManualStart = true
+        )
+        _statusBanner.value = context.getString(R.string.update_download_started)
+    }
     fun handleWebViewProxyAuth(host: String?, realm: String?, handler: HttpAuthHandler?): Boolean =
 
         webViewProxyBridge.handleHttpAuthRequest(host, realm, handler)
@@ -315,9 +385,69 @@ class TylosViewModel @Inject constructor(
 
     val avgSpeed: StateFlow<Long> = analyticsDao.observeOverallAverageSpeed()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0L)
-
     val networkUsage: StateFlow<List<NetworkUsageRow>> = analyticsDao.observeBytesByNetworkType()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    private val _analyticsTimeRange = MutableStateFlow(AnalyticsTimeRange.ALL)
+    val analyticsTimeRange: StateFlow<AnalyticsTimeRange> = _analyticsTimeRange.asStateFlow()
+
+    private val _analyticsRefreshTick = MutableStateFlow(0L)
+
+    private val analyticsSinceMs: Flow<Long> = combine(
+        _analyticsTimeRange,
+        settings.map { it.analyticsResetAtMs }.distinctUntilChanged(),
+        _analyticsRefreshTick
+    ) { range, resetAt, _ ->
+        val rangeStart = when (range) {
+            AnalyticsTimeRange.TODAY -> Calendar.getInstance().apply {
+                set(Calendar.HOUR_OF_DAY, 0)
+                set(Calendar.MINUTE, 0)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+            }.timeInMillis
+            AnalyticsTimeRange.SEVEN_DAYS -> System.currentTimeMillis() - 7L * 24L * 60L * 60L * 1000L
+            AnalyticsTimeRange.THIRTY_DAYS -> System.currentTimeMillis() - 30L * 24L * 60L * 60L * 1000L
+            AnalyticsTimeRange.ALL -> 0L
+        }
+        maxOf(rangeStart, resetAt)
+    }.distinctUntilChanged()
+
+    val analyticsTotalBytes: StateFlow<Long> = analyticsSinceMs
+        .flatMapLatest { since -> downloadDao.observeTotalCompletedBytesSince(since) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0L)
+
+    val analyticsCompletedCount: StateFlow<Int> = analyticsSinceMs
+        .flatMapLatest { since -> downloadDao.observeCompletedCountSince(since) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
+
+    val analyticsFailedCount: StateFlow<Int> = analyticsSinceMs
+        .flatMapLatest { since -> downloadDao.observeFailedCountSince(since) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
+
+    val analyticsPeakSpeed: StateFlow<Long> = analyticsSinceMs
+        .flatMapLatest { since -> analyticsDao.observePeakSpeedSince(since) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0L)
+
+    val analyticsAvgSpeed: StateFlow<Long> = analyticsSinceMs
+        .flatMapLatest { since -> analyticsDao.observeAverageSpeedSince(since) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0L)
+
+    val analyticsNetworkUsage: StateFlow<List<NetworkUsageRow>> = analyticsSinceMs
+        .flatMapLatest { since -> analyticsDao.observeBytesByNetworkTypeSince(since) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    fun selectAnalyticsTimeRange(range: AnalyticsTimeRange) {
+        _analyticsTimeRange.value = range
+    }
+
+    fun resetAnalyticsStats() {
+        viewModelScope.launch(dispatchers.io) {
+            analyticsDao.clearAllSamples()
+            settingsDataStore.setAnalyticsResetAt(System.currentTimeMillis())
+            _analyticsRefreshTick.value = System.currentTimeMillis()
+            _statusBanner.value = context.getString(R.string.analytics_reset_done)
+        }
+    }
 
     private val _selectedChartDownloadId = MutableStateFlow<Long?>(null)
     val selectedChartDownloadId: StateFlow<Long?> = _selectedChartDownloadId.asStateFlow()
@@ -333,14 +463,14 @@ class TylosViewModel @Inject constructor(
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     val chartSpeedSamples: StateFlow<List<SpeedSampleEntity>> =
-        effectiveChartDownloadId
+        combine(effectiveChartDownloadId, _analyticsRefreshTick) { id, _ -> id }
             .flatMapLatest { id ->
                 if (id == null) {
                     flowOf(emptyList())
                 } else {
                     liveSpeeds
                         .transform {
-                            val samples = withContext(dispatchers.io) {
+                        val samples = withContext(dispatchers.io) {
                                 val secondSamples = analyticsDao.speedHistory(
                                     downloadId = id,
                                     granularity = SampleGranularity.SECOND,
@@ -560,8 +690,62 @@ class TylosViewModel @Inject constructor(
                     }
                     .sortedWith(compareBy<DownloadEntity> { it.queueOrder }.thenBy { it.createdAt })
                     .map { it.id }
-
                 val fullOrderedIds = visibleQueueIds + hiddenQueueIds
+                withContext(dispatchers.io) {
+                    downloadDao.applyQueueOrders(fullOrderedIds, baseOrder = 1L)
+                }
+                if (!wasAlreadyQueueSort) {
+                    _downloadsSortOrder.value = DownloadsSortOrder.QUEUE_ORDER
+                }
+            }
+        }
+    }
+
+    fun moveDownloadsToQueueEdge(selectedIds: Set<Long>, toFirst: Boolean) {
+        if (selectedIds.isEmpty()) return
+        viewModelScope.launch {
+            queueReorderMutex.withLock {
+                val currentDisplayed = displayedDownloads.value
+                val currentAll = allDownloads.value
+                val visibleQueueIds = currentDisplayed
+                    .filter {
+                        it.status == DownloadStatus.QUEUED ||
+                                it.status == DownloadStatus.PAUSED ||
+                                it.status == DownloadStatus.FAILED
+                    }
+                    .map { it.id }
+                if (visibleQueueIds.size < 2) return@withLock
+
+                val selectedInVisible = selectedIds.intersect(visibleQueueIds.toSet())
+                if (selectedInVisible.isEmpty()) return@withLock
+
+                val selectedOrdered = visibleQueueIds.filter { it in selectedInVisible }
+                val unselectedOrdered = visibleQueueIds.filter { it !in selectedInVisible }
+                val reorderedVisible = if (toFirst) {
+                    selectedOrdered + unselectedOrdered
+                } else {
+                    unselectedOrdered + selectedOrdered
+                }
+
+                val hiddenQueueIds = currentAll
+                    .filter {
+                        (it.status == DownloadStatus.QUEUED ||
+                                it.status == DownloadStatus.PAUSED ||
+                                it.status == DownloadStatus.FAILED) &&
+                                it.id !in visibleQueueIds
+                    }
+                    .sortedWith(compareBy<DownloadEntity> { it.queueOrder }.thenBy { it.createdAt })
+                    .map { it.id }
+
+                val wasAlreadyQueueSort = _downloadsSortOrder.value == DownloadsSortOrder.QUEUE_ORDER
+                val changed = reorderedVisible != visibleQueueIds || (!toFirst && hiddenQueueIds.isNotEmpty())
+                if (!changed && wasAlreadyQueueSort) return@withLock
+
+                val fullOrderedIds = if (toFirst) {
+                    selectedOrdered + unselectedOrdered + hiddenQueueIds
+                } else {
+                    unselectedOrdered + hiddenQueueIds + selectedOrdered
+                }
                 withContext(dispatchers.io) {
                     downloadDao.applyQueueOrders(fullOrderedIds, baseOrder = 1L)
                 }
@@ -735,16 +919,26 @@ class TylosViewModel @Inject constructor(
         originHost: String? = null,
         cookie: String? = null,
         isPrivate: Boolean = false,
-        enqueueMode: EnqueueMode = EnqueueMode.START_NOW
+        enqueueMode: EnqueueMode = EnqueueMode.START_NOW,
+        forceManualStart: Boolean = false,
+        proxyMode: PerLinkProxyMode = PerLinkProxyMode.DEFAULT,
+        proxyHost: String? = null,
+        proxyPort: Int = 0,
+        proxyUsername: String? = null,
+        proxyPassword: String? = null,
+        originPageUrl: String? = null,
+        onEnqueued: (() -> Unit)? = null
     ) {
         val trimmed = rawUrl.trim()
         val uri = runCatching { Uri.parse(trimmed) }.getOrNull()
         val scheme = uri?.scheme?.lowercase()
         if (scheme != "http" && scheme != "https") {
             _statusBanner.value = context.getString(R.string.error_invalid_url)
+            onEnqueued?.invoke()
             return
         }
 
+        val cleanOriginPageUrl = originPageUrl?.trim()?.takeIf { it.isNotBlank() }
         val refreshId = _refreshTargetDownloadId.value
         if (refreshId != null) {
             _refreshTargetDownloadId.value = null
@@ -759,14 +953,17 @@ class TylosViewModel @Inject constructor(
                         userAgent = userAgent,
                         referer = referer,
                         cookieHeader = cookie,
-                        isPrivate = isPrivate
+                        isPrivate = isPrivate,
+                        originPageUrl = cleanOriginPageUrl
                     )
                 )
                 _statusBanner.value = context.getString(R.string.browser_refresh_captured)
+                if (onEnqueued != null) {
+                    withContext(dispatchers.main) { onEnqueued() }
+                }
             }
             return
         }
-
         viewModelScope.launch(dispatchers.io) {
             val (host, path) = CapabilityProber.parseHostAndPath(trimmed)
             val currentSettings = settingsDataStore.settings.first()
@@ -804,14 +1001,36 @@ class TylosViewModel @Inject constructor(
                 endHour = currentSettings.smartScheduleEndHour,
                 endMinute = currentSettings.smartScheduleEndMinute
             )
+            val manualOverride = forceManualStart && enqueueMode == EnqueueMode.START_NOW
             val (initialStatus, initialPauseReason) = when {
                 enqueueMode == EnqueueMode.ADD_PAUSED -> DownloadStatus.PAUSED to PauseReason.USER
                 enqueueMode == EnqueueMode.SCHEDULE_QUEUE -> DownloadStatus.PAUSED to PauseReason.SCHEDULE_WINDOW
-                currentSettings.smartScheduleEnabled && !scheduleAllowedNow -> {
+                !manualOverride && currentSettings.smartScheduleEnabled && !scheduleAllowedNow -> {
                     DownloadStatus.PAUSED to PauseReason.SCHEDULE_WINDOW
                 }
                 else -> DownloadStatus.QUEUED to PauseReason.NONE
             }
+
+            val normalizedProxyHost = proxyHost
+                ?.let { NativeProxyController.normalizeProxyHost(it) }
+                ?.takeIf { it.isNotBlank() }
+            val validCustomProxy = (proxyMode == PerLinkProxyMode.HTTP || proxyMode == PerLinkProxyMode.SOCKS5) &&
+                    normalizedProxyHost != null &&
+                    NativeProxyController.isValidHostAndPort(normalizedProxyHost, proxyPort)
+            val effectiveProxyMode = when {
+                proxyMode == PerLinkProxyMode.DIRECT -> PerLinkProxyMode.DIRECT
+                validCustomProxy -> proxyMode
+                else -> PerLinkProxyMode.DEFAULT
+            }
+            val safeProxyUser = if (validCustomProxy) {
+                proxyUsername?.trim()?.take(256)?.takeIf { it.isNotBlank() }
+            } else null
+            val sealedProxyPass = if (validCustomProxy && safeProxyUser != null) {
+                nativeProxyController.sealPerLinkPassword(
+                    aliasKey = "per-link-proxy-$now",
+                    rawPassword = proxyPassword
+                )
+            } else null
 
             val entity = DownloadEntity(
                 url = trimmed,
@@ -829,7 +1048,14 @@ class TylosViewModel @Inject constructor(
                 scheduledAt = scheduledAt,
                 scheduleMode = scheduleMode,
                 isPrivate = isPrivate,
-                createdAt = now
+                createdAt = now,
+                manualOverride = manualOverride,
+                proxyMode = effectiveProxyMode.name,
+                proxyHost = if (validCustomProxy) normalizedProxyHost else null,
+                proxyPort = if (validCustomProxy) proxyPort else 0,
+                proxyUsername = safeProxyUser,
+                proxyPasswordBlob = sealedProxyPass,
+                originPageUrl = cleanOriginPageUrl
             )
             repository.enqueue(
                 entity = entity,
@@ -839,15 +1065,25 @@ class TylosViewModel @Inject constructor(
                 rawCookie = cookie,
                 startImmediately = initialStatus == DownloadStatus.QUEUED && scheduledAt == null
             )
+            if (onEnqueued != null) {
+                withContext(dispatchers.main) { onEnqueued() }
+            }
         }
     }
-
     fun importBulkUrls(
         rawText: String,
         allowInsecureHttp: Boolean = settings.value.allowInsecureHttp,
-        enqueueMode: EnqueueMode = EnqueueMode.START_NOW
+        enqueueMode: EnqueueMode = EnqueueMode.START_NOW,
+        originPageUrl: String? = null,
+        referer: String? = null,
+        userAgent: String? = null,
+        cookiesByUrl: Map<String, String> = emptyMap(),
+        onCompleted: ((String) -> Unit)? = null
     ) {
         viewModelScope.launch {
+            val cleanOrigin = originPageUrl?.trim()?.takeIf { it.isNotBlank() }
+            val cleanReferer = referer?.trim()?.takeIf { it.isNotBlank() } ?: cleanOrigin
+            val cleanUa = userAgent?.trim()?.takeIf { it.isNotBlank() }
             val (parsed, results) = withContext(dispatchers.io) {
                 val parsedBatch = BatchParser.parse(rawText)
                 if (parsedBatch.accepted.isEmpty()) {
@@ -856,12 +1092,18 @@ class TylosViewModel @Inject constructor(
                     val defaultTreeUri = settingsDataStore.settings.first().defaultDestinationTreeUri
                     val outcomes = addDownloadUseCase.addAll(
                         parsedBatch.accepted.map { url ->
+                            val frozenCookie = cookiesByUrl[url]
+                                ?: cookiesByUrl[url.trim().substringBefore('#')]
                             AddDownloadUseCase.Request(
                                 url = url,
                                 allowInsecureHttp = allowInsecureHttp,
                                 destinationTreeUri = defaultTreeUri,
                                 acceptDuplicateWarning = true,
-                                enqueueMode = enqueueMode
+                                userAgent = cleanUa,
+                                referer = cleanReferer,
+                                cookieHeader = frozenCookie,
+                                enqueueMode = enqueueMode,
+                                originPageUrl = cleanOrigin
                             )
                         }
                     )
@@ -869,7 +1111,12 @@ class TylosViewModel @Inject constructor(
                 }
             }
             if (parsed.accepted.isEmpty()) {
-                _statusBanner.value = context.getString(R.string.error_no_valid_urls)
+                val emptyMsg = context.getString(R.string.error_no_valid_urls)
+                if (onCompleted != null) {
+                    onCompleted(emptyMsg)
+                } else {
+                    _statusBanner.value = emptyMsg
+                }
                 return@launch
             }
             val created = results.count {
@@ -883,27 +1130,33 @@ class TylosViewModel @Inject constructor(
                 EnqueueMode.SCHEDULE_QUEUE -> R.string.bulk_import_scheduled_summary
                 EnqueueMode.START_NOW -> R.string.bulk_import_summary
             }
-            _statusBanner.value = context.getString(
+            val summary = context.getString(
                 summaryRes,
                 created,
                 insecure,
                 rejected
             )
+            if (onCompleted != null) {
+                onCompleted(summary)
+            } else {
+                _statusBanner.value = summary
+            }
         }
     }
     fun pause(id: Long) = viewModelScope.launch(dispatchers.io) { repository.pause(id) }
     fun resume(id: Long) = viewModelScope.launch(dispatchers.io) {
-        val currentSettings = settingsDataStore.settings.first()
-        if (currentSettings.smartScheduleEnabled && !isWithinSmartScheduleNow(currentSettings)) {
-            _statusBanner.value = context.getString(R.string.pause_reason_schedule_window)
-            return@launch
-        }
-        repository.resume(id)
+        repository.resume(id, manualOverride = true)
     }
     fun cancel(id: Long) = viewModelScope.launch(dispatchers.io) { repository.cancel(id) }
-    fun retry(id: Long) = viewModelScope.launch(dispatchers.io) { repository.retry(id) }
-    fun revalidate(id: Long) = viewModelScope.launch(dispatchers.io) { repository.revalidate(id) }
-    fun restart(id: Long) = viewModelScope.launch(dispatchers.io) { repository.restart(id) }
+    fun retry(id: Long) = viewModelScope.launch(dispatchers.io) {
+        repository.retry(id, manualOverride = true)
+    }
+    fun revalidate(id: Long) = viewModelScope.launch(dispatchers.io) {
+        repository.revalidate(id, manualOverride = true)
+    }
+    fun restart(id: Long) = viewModelScope.launch(dispatchers.io) {
+        repository.restart(id, manualOverride = true)
+    }
     fun deleteRecord(id: Long) = viewModelScope.launch(dispatchers.io) {
         cleanupTorrentHandle(id)
         val existing = downloadDao.getById(id)
@@ -923,12 +1176,7 @@ class TylosViewModel @Inject constructor(
     fun resumeDownloads(ids: Collection<Long>) {
         if (ids.isEmpty()) return
         viewModelScope.launch(dispatchers.io) {
-            val currentSettings = settingsDataStore.settings.first()
-            if (currentSettings.smartScheduleEnabled && !isWithinSmartScheduleNow(currentSettings)) {
-                _statusBanner.value = context.getString(R.string.pause_reason_schedule_window)
-                return@launch
-            }
-            repository.resumeMany(ids)
+            repository.resumeMany(ids, manualOverride = true)
         }
     }
 
@@ -1325,16 +1573,43 @@ class TylosViewModel @Inject constructor(
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
     }
-
     suspend fun buildShareFileIntent(item: DownloadEntity): Intent? {
-        val uri = resolveFileContentUri(item) ?: return null
+        val (uri, mime, displayTitle) = resolveShareTarget(item) ?: return null
         return Intent(Intent.ACTION_SEND).apply {
-            type = resolveEffectiveMimeType(item.fileName, item.mimeType)
+            type = mime
             putExtra(Intent.EXTRA_STREAM, uri)
+            putExtra(Intent.EXTRA_TITLE, displayTitle)
+            clipData = ClipData.newUri(context.contentResolver, displayTitle, uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
     }
 
+    private suspend fun resolveShareTarget(item: DownloadEntity): Triple<Uri, String, String>? =
+        withContext(dispatchers.io) {
+            val directUri = resolveFileContentUri(item)
+            if (directUri != null) {
+                val mime = resolveEffectiveMimeType(item.fileName, item.mimeType)
+                return@withContext Triple(directUri, mime, item.fileName)
+            }
+            val rawUri = item.publishTargetUri?.let { runCatching { Uri.parse(it) }.getOrNull() }
+            if (rawUri != null && rawUri.scheme == "file") {
+                val dir = rawUri.path?.let { File(it) }
+                if (dir != null && dir.exists() && dir.isDirectory) {
+                    val bestFile = dir.walkTopDown().filter { it.isFile }.maxByOrNull { it.length() }
+                    if (bestFile != null) {
+                        val contentUri = runCatching { FileProviderHelper.uriForFile(context, bestFile) }.getOrNull()
+                        if (contentUri != null) {
+                            return@withContext Triple(
+                                contentUri,
+                                resolveEffectiveMimeType(bestFile.name, null),
+                                bestFile.name
+                            )
+                        }
+                    }
+                }
+            }
+            null
+        }
     fun deleteCompletedFile(item: DownloadEntity) {
         deleteDownloads(listOf(item), deleteFilesFromDevice = true)
     }
@@ -1587,6 +1862,8 @@ class TylosViewModel @Inject constructor(
     fun setCalendarSystem(system: CalendarSystem) = viewModelScope.launch { settingsDataStore.setCalendarSystem(system) }
     fun setClipboardMonitor(enabled: Boolean) = viewModelScope.launch { settingsDataStore.setClipboardMonitor(enabled) }
     fun setAutoCloseOnComplete(enabled: Boolean) = viewModelScope.launch { settingsDataStore.setAutoCloseOnComplete(enabled) }
+    fun setCompletionSoundEnabled(enabled: Boolean) = viewModelScope.launch { settingsDataStore.setCompletionSoundEnabled(enabled) }
+    fun setCompletionVibrateEnabled(enabled: Boolean) = viewModelScope.launch { settingsDataStore.setCompletionVibrateEnabled(enabled) }
     fun setLogRetention(policy: LogRetentionPolicy) = viewModelScope.launch { settingsDataStore.setLogRetention(policy) }
     fun setThemeMode(mode: ThemeMode) = viewModelScope.launch { settingsDataStore.setThemeMode(mode) }
     fun setUsePersianFont(use: Boolean) = viewModelScope.launch { settingsDataStore.setUsePersianFont(use) }
@@ -1618,9 +1895,12 @@ class TylosViewModel @Inject constructor(
     fun resetAutoRenameCounter() = viewModelScope.launch {
         settingsDataStore.resetAutoRenameCounter()
     }
-
     fun setFolderRoutingEnabled(enabled: Boolean) = viewModelScope.launch {
         settingsDataStore.setFolderRoutingEnabled(enabled)
+    }
+
+    fun setGroupRelatedDownloads(enabled: Boolean) = viewModelScope.launch {
+        settingsDataStore.setGroupRelatedDownloads(enabled)
     }
     // Data Cap Manager mutations (separate Wi-Fi & Cellular caps)
     fun setWifiCapEnabled(enabled: Boolean) = viewModelScope.launch {
@@ -1797,10 +2077,9 @@ class TylosViewModel @Inject constructor(
             settingsDataStore.setLayoutDensity(LayoutDensity.STANDARD)
             settingsDataStore.setAnimationLevel(AnimationLevel.FULL)
             settingsDataStore.setCornerStyle(CornerStyle.ROUND)
-            settingsDataStore.setProgressStyle(ProgressStyle.LIVING_STREAMS)
+            settingsDataStore.setProgressStyle(ProgressStyle.CLASSIC_BAR)
         }
     }
-
     fun deleteCustomTheme(id: String) {
         viewModelScope.launch {
             themeProfileDao.deleteCustomById(id)

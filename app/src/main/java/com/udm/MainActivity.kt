@@ -27,7 +27,6 @@ class MainActivity : UdmActivity() {
     companion object {
         private const val KEY_SHARE_CONSUMED = "tylos_share_intent_consumed"
     }
-
     @Inject lateinit var clipboardObserver: ClipboardObserver
     @Inject lateinit var settingsDataStore: SettingsDataStore
 
@@ -47,7 +46,6 @@ class MainActivity : UdmActivity() {
                     .collect { clipboardObserver.setEnabled(it) }
             }
         }
-
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 settingsDataStore.settings
@@ -65,8 +63,6 @@ class MainActivity : UdmActivity() {
                     }
             }
         }
-
-
         shareIntentConsumed = savedInstanceState?.getBoolean(KEY_SHARE_CONSUMED, false) == true
         if (!shareIntentConsumed) {
             handleIncomingIntent(intent)
@@ -83,19 +79,16 @@ class MainActivity : UdmActivity() {
             )
         }
     }
-
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putBoolean(KEY_SHARE_CONSUMED, shareIntentConsumed)
         super.onSaveInstanceState(outState)
     }
-
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         shareIntentConsumed = false
         handleIncomingIntent(intent)
     }
-
     private fun handleIncomingIntent(intent: Intent?) {
         val payload = ShareIntentParser.parse(intent)
         if (payload.urls.isNotEmpty() || payload.torrentFileUris.isNotEmpty()) {

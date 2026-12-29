@@ -70,6 +70,7 @@ import com.udm.common.SpeedFormat
 import com.udm.data.AppSettings
 import com.udm.data.DownloadEntity
 import com.udm.designsystem.ThemeTokens
+import com.udm.designsystem.UdmSwitch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -312,8 +313,6 @@ fun BrowserStartPage(
                 )
             }
         }
-
-        // 2. Foreground Scrollable Modular Widgets
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
@@ -322,28 +321,12 @@ fun BrowserStartPage(
             verticalArrangement = Arrangement.spacedBy(20.dp),
             contentPadding = contentPadding
         ) {
-            // Widget 1: Tylos Brand Header + Compact Live Shield Badge
             if (settings.browserStartShowBrand) {
                 item(key = "brand_header") {
-                    val shieldEnabled = adBlockLevel != AdBlockLevel.OFF
-                    val levelLabel = when (adBlockLevel) {
-                        AdBlockLevel.OFF -> stringResource(R.string.browser_shield_level_off)
-                        AdBlockLevel.STANDARD -> stringResource(R.string.browser_shield_level_standard)
-                        AdBlockLevel.AGGRESSIVE -> stringResource(R.string.browser_shield_level_aggressive)
-                    }
-                    val liveBadgeText = when {
-                        !shieldEnabled -> stringResource(R.string.browser_shield_live_off)
-                        sessionBlockedCount > 0 -> stringResource(
-                            R.string.browser_shield_live_active,
-                            LocaleNumbers.integer(locale).format(sessionBlockedCount.toLong())
-                        )
-                        else -> stringResource(R.string.browser_shield_live_ready, levelLabel)
-                    }
-
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.padding(top = 14.dp)
+                        modifier = Modifier.padding(top = 18.dp)
                     ) {
                         Icon(
                             painter = painterResource(R.drawable.ic_tylos_mark),
@@ -357,47 +340,9 @@ fun BrowserStartPage(
                             fontWeight = FontWeight.ExtraBold,
                             color = onBackdropColor
                         )
-
-                        Surface(
-                            onClick = onOpenShield,
-                            shape = CircleShape,
-                            color = if (shieldEnabled) {
-                                if (useLightBrandOnDarkBackdrop) {
-                                    Color.White.copy(alpha = if (hasPhotoBackdrop) 0.24f else 0.16f)
-                                } else {
-                                    primaryColor.copy(alpha = 0.14f)
-                                }
-                            } else {
-                                glassSurfaceColor
-                            },
-                            border = BorderStroke(
-                                width = 1.dp,
-                                color = if (shieldEnabled) brandTintOnBackdrop.copy(alpha = 0.42f) else glassBorderColor
-                            )
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                ShieldVectorIcon(
-                                    active = shieldEnabled,
-                                    tint = if (shieldEnabled) brandTintOnBackdrop else onBackdropMutedColor,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Text(
-                                    text = liveBadgeText,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = if (shieldEnabled) brandTintOnBackdrop else onBackdropMutedColor
-                                )
-                            }
-                        }
                     }
                 }
             }
-
-            // Widget 2: Live Transfer Pill (shown automatically when downloads are active)
             if (settings.browserStartShowLiveTransfers && hasActiveDownloads) {
                 item(key = "live_transfer_pill") {
                     LiveTransferPill(
@@ -409,8 +354,6 @@ fun BrowserStartPage(
                     )
                 }
             }
-
-            // Widget 3: Single Central Search Capsule (ONLY in TOP bar mode)
             if (showCentralSearch) {
                 item(key = "glass_search") {
                     Surface(
@@ -1909,7 +1852,6 @@ private fun StartPageHsvColorPicker(
         }
     }
 }
-
 @Composable
 private fun WidgetSwitchRow(
     title: String,
@@ -1928,10 +1870,9 @@ private fun WidgetSwitchRow(
             style = MaterialTheme.typography.bodyMedium,
             modifier = Modifier.weight(1f).padding(end = 8.dp)
         )
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
+        UdmSwitch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }
-
 @Composable
 fun SpeedDialEditDialog(
     editingItem: SpeedDialItem?,

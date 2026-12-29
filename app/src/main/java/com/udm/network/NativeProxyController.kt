@@ -1,8 +1,10 @@
 package com.udm.network
 
 import android.util.Base64
+import com.udm.common.PerLinkProxyMode
 import com.udm.data.AppSettings
 import com.udm.data.TransientSecretStore
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.sync.Mutex
@@ -74,6 +76,14 @@ data class ParsedProxyEndpoint(
     val mode: NativeProxyController.Mode?,
     val host: String,
     val port: Int?
+)
+
+data class PerLinkProxyConfig(
+    val mode: PerLinkProxyMode = PerLinkProxyMode.DEFAULT,
+    val host: String = "",
+    val port: Int = 0,
+    val username: String? = null,
+    val password: String? = null
 )
 sealed interface ProxyTestResult {
     data class Success(val latencyMs: Long, val httpCode: Int) : ProxyTestResult
@@ -240,6 +250,7 @@ class NativeProxyController @Inject constructor(
     private val generationCounter = AtomicLong(0L)
     private val socksAuthLock = Any()
     private val testSocksAuth = AtomicReference<Config?>(null)
+    private val perLinkSocksAuth = ConcurrentHashMap<String, Config>()
     private val testMutex = Mutex()
     @Volatile private var configuredNativeSecretBlob: String? = null
     @Volatile private var configuredNativeUsername: String = ""
@@ -267,13 +278,18 @@ class NativeProxyController @Inject constructor(
 
             val host = normalizeProxyHost(requestingHost.orEmpty())
             val port = requestingPort
-
             testSocksAuth.get()?.let { t ->
                 if (!t.username.isNullOrBlank() &&
                     host.equals(t.host, ignoreCase = true) &&
                     port == t.port
                 ) {
                     return PasswordAuthentication(t.username, t.password.orEmpty().toCharArray())
+                }
+            }
+
+            perLinkSocksAuth["$host:$port"]?.let { p ->
+                if (!p.username.isNullOrBlank()) {
+                    return PasswordAuthentication(p.username, p.password.orEmpty().toCharArray())
                 }
             }
 
@@ -560,13 +576,104 @@ class NativeProxyController @Inject constructor(
             }
         }
     }
+    fun sealPerLinkPassword(aliasKey: String, rawPassword: String?): String? {
+        val password = rawPassword?.takeIf { it.isNotEmpty() } ?: return null
+        return runCatching {
+            Base64.encodeToString(transientSecretStore.seal(aliasKey, password), Base64.NO_WRAP)
+        }.getOrNull()
+    }
+
+    fun resolvePerLinkProxy(
+        modeRaw: String?,
+        host: String?,
+        port: Int,
+        username: String?,
+        passwordBlob: String?
+    ): PerLinkProxyConfig {
+        val mode = PerLinkProxyMode.fromRaw(modeRaw)
+        if (mode == PerLinkProxyMode.DEFAULT || mode == PerLinkProxyMode.DIRECT) {
+            return PerLinkProxyConfig(mode = mode)
+        }
+        val normalizedHost = normalizeProxyHost(host.orEmpty())
+        if (!isValidHostAndPort(normalizedHost, port)) {
+            return PerLinkProxyConfig(mode = PerLinkProxyMode.DEFAULT)
+        }
+        val safeUser = username?.trim()?.filter { it >= ' ' && it != '\u007f' }?.take(256)?.takeIf { it.isNotBlank() }
+        val password = if (safeUser != null && !passwordBlob.isNullOrBlank()) {
+            runCatching {
+                transientSecretStore.unseal(Base64.decode(passwordBlob, Base64.NO_WRAP))
+            }.getOrNull()
+        } else {
+            null
+        }
+        return PerLinkProxyConfig(
+            mode = mode,
+            host = normalizedHost,
+            port = port,
+            username = safeUser,
+            password = password
+        )
+    }
+
+    /**
+     * Returns a lightweight derived client sharing OkHttp's Dispatcher and ConnectionPool.
+     * For [PerLinkProxyMode.DEFAULT], returns [baseClient] untouched with zero overhead.
+     */
+    fun clientFor(baseClient: OkHttpClient, perLink: PerLinkProxyConfig): OkHttpClient {
+        return when (perLink.mode) {
+            PerLinkProxyMode.DEFAULT -> baseClient
+            PerLinkProxyMode.DIRECT -> baseClient.newBuilder()
+                .proxySelector(NO_OP_SELECTOR)
+                .proxy(Proxy.NO_PROXY)
+                .build()
+            PerLinkProxyMode.HTTP -> {
+                if (!isValidHostAndPort(perLink.host, perLink.port)) return baseClient
+                val builder = baseClient.newBuilder()
+                    .proxy(Proxy(Proxy.Type.HTTP, InetSocketAddress.createUnresolved(perLink.host, perLink.port)))
+                if (!perLink.username.isNullOrBlank()) {
+                    val user = perLink.username
+                    val pass = perLink.password.orEmpty()
+                    builder.proxyAuthenticator { _: Route?, response: Response ->
+                        if (response.request.header("Proxy-Authorization") != null) {
+                            null
+                        } else {
+                            response.request.newBuilder()
+                                .header("Proxy-Authorization", Credentials.basic(user, pass))
+                                .build()
+                        }
+                    }
+                }
+                builder.build()
+            }
+            PerLinkProxyMode.SOCKS5 -> {
+                if (!isValidHostAndPort(perLink.host, perLink.port)) return baseClient
+                if (!perLink.username.isNullOrBlank() && !perLink.password.isNullOrEmpty()) {
+                    synchronized(socksAuthLock) {
+                        if (perLinkSocksAuth.size >= 64) perLinkSocksAuth.clear()
+                        perLinkSocksAuth["${perLink.host}:${perLink.port}"] = Config(
+                            mode = Mode.SOCKS5,
+                            host = perLink.host,
+                            port = perLink.port,
+                            username = perLink.username,
+                            password = perLink.password
+                        )
+                        syncJvmAuthenticatorLocked()
+                    }
+                }
+                baseClient.newBuilder()
+                    .proxy(Proxy(Proxy.Type.SOCKS, InetSocketAddress.createUnresolved(perLink.host, perLink.port)))
+                    .build()
+            }
+        }
+    }
 
     private fun syncJvmAuthenticatorLocked() {
         val activeNeedsAuth = current.get().let {
             it.mode == Mode.SOCKS5 && !it.username.isNullOrBlank() && !it.password.isNullOrEmpty()
         }
         val testNeedsAuth = testSocksAuth.get() != null
-        val shouldInstall = activeNeedsAuth || testNeedsAuth
+        val perLinkNeedsAuth = perLinkSocksAuth.isNotEmpty()
+        val shouldInstall = activeNeedsAuth || testNeedsAuth || perLinkNeedsAuth
         if (shouldInstall && !socksAuthInstalled) {
             JvmAuthenticator.setDefault(jvmAuth)
             socksAuthInstalled = true

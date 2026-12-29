@@ -293,11 +293,6 @@ class ArchiveEngine @Inject constructor(
             AppResult.Failure(err)
         }
     }
-
-    // -------------------------------------------------------------------------
-    // Format-specific inspection
-    // -------------------------------------------------------------------------
-
     private suspend fun inspectZip(source: ArchiveSource): List<ArchiveEntry> {
         val entries = ArrayList<ArchiveEntry>(64)
         openInputStream(source.uriString)?.use { raw ->
@@ -365,7 +360,6 @@ class ArchiveEngine @Inject constructor(
                 currentCoroutineContext().ensureActive()
                 val entry: TarArchiveEntry = tis.nextEntry ?: break
                 if (entries.size >= MAX_ARCHIVE_ENTRIES) break
-                // Block symlinks, hardlinks, FIFOs and device nodes for safety.
                 if (entry.isSymbolicLink || entry.isLink || (!entry.isFile && !entry.isDirectory)) {
                     continue
                 }
@@ -425,7 +419,6 @@ class ArchiveEngine @Inject constructor(
         val byPath = LinkedHashMap<String, ArchiveEntry>(rawEntries.size)
 
         for (entry in rawEntries) {
-            // Synthesize missing ancestor directory entries so folder navigation always works.
             var parent = entry.parentPath
             while (parent.isNotEmpty() && parent !in byPath) {
                 val grandParent = parent.substringBeforeLast('/', "")
@@ -493,11 +486,6 @@ class ArchiveEngine @Inject constructor(
             hasUnknownSizes = hasUnknown
         )
     }
-
-    // -------------------------------------------------------------------------
-    // Format-specific extraction
-    // -------------------------------------------------------------------------
-
     private suspend fun extractZip(
         source: ArchiveSource,
         selectedPaths: Set<String>?,
@@ -711,11 +699,6 @@ class ArchiveEngine @Inject constructor(
             }
         }
     }
-
-    // -------------------------------------------------------------------------
-    // Path sanitization (Zip-Slip / Path Traversal guard)
-    // -------------------------------------------------------------------------
-
     internal data class SafeEntryPath(
         val segments: List<String>,
         val normalizedPath: String,
@@ -769,27 +752,18 @@ class ArchiveEngine @Inject constructor(
     ): Boolean {
         if (selectedPaths == null) return true
         if (normalizedPath in selectedPaths) return true
-
-        // Check if any ancestor directory of this entry was selected.
         var slashIdx = normalizedPath.lastIndexOf('/')
         while (slashIdx > 0) {
             val ancestor = normalizedPath.substring(0, slashIdx)
             if (ancestor in selectedPaths) return true
             slashIdx = ancestor.lastIndexOf('/')
         }
-
-        // If this is a directory, include it if any selected file lives inside it.
         if (isDirectory) {
             val prefix = "$normalizedPath/"
             if (selectedPaths.any { it.startsWith(prefix) }) return true
         }
         return false
     }
-
-    // -------------------------------------------------------------------------
-    // Stream & temporary seekable file helpers (SAF + Local File)
-    // -------------------------------------------------------------------------
-
     private fun openInputStream(uriString: String): InputStream? {
         val uri = Uri.parse(uriString)
         return if (uri.scheme == "file") {
@@ -837,12 +811,6 @@ class ArchiveEngine @Inject constructor(
             }
         }
     }
-
-    /**
-     * Provides a local seekable [File] for 7z archives.
-     * - For `file://` URIs, uses the existing file directly (zero copy).
-     * - For `content://` (SAF), copies to an isolated cache file and guarantees deletion on exit.
-     */
     private suspend fun <T> withLocalSeekableFile(
         source: ArchiveSource,
         block: suspend (File) -> T
@@ -882,11 +850,6 @@ class ArchiveEngine @Inject constructor(
             runCatching { tempFile.delete() }
         }
     }
-
-    // -------------------------------------------------------------------------
-    // Destination abstraction (SAF DocumentFile & App Private Storage)
-    // -------------------------------------------------------------------------
-
     private fun openDestinationSink(
         source: ArchiveSource,
         destination: ExtractDestination,
@@ -899,7 +862,6 @@ class ArchiveEngine @Inject constructor(
         } else {
             null
         }
-
         return when (destination) {
             is ExtractDestination.PrivateStorage -> {
                 val base = stagingManager.privateCompletedDirectory()
@@ -1155,8 +1117,6 @@ class ArchiveEngine @Inject constructor(
                 }
                 else -> nextAvailableName(safeName, children)
             }
-
-            // Use application/octet-stream when filename has an extension to prevent SAF double-extension bugs.
             val created = parentDoc.createFile("application/octet-stream", finalName)
                 ?: throw IllegalStateException("SAF createFile failed for $finalName")
             children[finalName] = created
@@ -1168,7 +1128,6 @@ class ArchiveEngine @Inject constructor(
                     children.remove(finalName)
                     throw IllegalStateException("SAF openOutputStream failed for $finalName")
                 }
-
             return object : OutputHandle {
                 override val outputStream: OutputStream = out
                 override fun deletePartial() {
@@ -1301,6 +1260,5 @@ class ArchiveEngine @Inject constructor(
             )
         }
     }
-
     private class InsufficientSpaceException : Exception()
 }

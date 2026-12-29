@@ -63,6 +63,7 @@ class DownloadHandoffService : Service() {
         val allowHttp = data.getBoolean(KEY_ALLOW_INSECURE_HTTP, false)
         val isPrivate = data.getBoolean(KEY_IS_PRIVATE, true)
         val refreshDownloadId = data.getLong(KEY_REFRESH_DOWNLOAD_ID, -1L)
+        val originPageUrl = if (isPrivate) null else data.getString(KEY_ORIGIN_PAGE_URL)
 
         serviceScope.launch(dispatchers.io) {
             val replyBundle = runCatching {
@@ -74,9 +75,9 @@ class DownloadHandoffService : Service() {
                     userAgent = userAgent,
                     referer = referer,
                     cookieHeader = cookie,
-                    isPrivate = isPrivate
+                    isPrivate = isPrivate,
+                    originPageUrl = originPageUrl
                 )
-
                 val outcome = if (refreshDownloadId > 0L) {
                     addDownloadUseCase.refreshExpiredDownload(refreshDownloadId, request)
                 } else {
@@ -188,7 +189,7 @@ class DownloadHandoffService : Service() {
         const val KEY_ALLOW_INSECURE_HTTP = "allow_insecure_http"
         const val KEY_IS_PRIVATE = "is_private"
         const val KEY_REFRESH_DOWNLOAD_ID = "refresh_download_id"
-
+        const val KEY_ORIGIN_PAGE_URL = "origin_page_url"
         const val KEY_SUCCESS = "success"
         const val KEY_DOWNLOAD_ID = "download_id"
         const val KEY_IS_DUPLICATE = "is_duplicate"

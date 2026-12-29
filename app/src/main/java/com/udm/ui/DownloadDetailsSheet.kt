@@ -6,20 +6,30 @@ import androidx.compose.foundation.BorderStroke
 import com.udm.storage.CategoryFolderRouter
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -42,6 +52,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -76,6 +87,7 @@ internal fun DownloadDetailsSheet(
     onChangeConnections: (Int) -> Unit,
     onChangeSpeedLimitKbps: (Long) -> Unit,
     onVerify: () -> Unit,
+    onShare: (() -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -161,17 +173,41 @@ internal fun DownloadDetailsSheet(
                 )
                 StatusBadge(status = item.status, label = detailsStatusLabel(item.status))
             }
-
             // Compact Quick Actions Row
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                if (item.status == DownloadStatus.COMPLETED && onShare != null) {
+                    Button(
+                        onClick = onShare,
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(38.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Share,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            text = stringResource(R.string.files_share),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
                 FilledTonalButton(
                     onClick = {
                         TechnicalClipboard.copyTechnical(context, "URL", item.url, TechnicalClipboard.Kind.URL)
                     },
                     shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                     modifier = Modifier
                         .weight(1f)
                         .height(38.dp)
@@ -186,6 +222,7 @@ internal fun DownloadDetailsSheet(
                 OutlinedButton(
                     onClick = onRefreshUrl,
                     shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                     modifier = Modifier
                         .weight(1f)
                         .height(38.dp)
@@ -198,8 +235,6 @@ internal fun DownloadDetailsSheet(
                     )
                 }
             }
-
-            // File Name & Source URL Card
             Surface(
                 shape = sectionShape,
                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.34f),
@@ -276,10 +311,28 @@ internal fun DownloadDetailsSheet(
                             }
                         }
                     }
+
+                    if (!item.originPageUrl.isNullOrBlank()) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                DetailValue(
+                                    stringResource(R.string.nav_browser),
+                                    LatinText.url(item.originPageUrl),
+                                    maxLines = 2
+                                )
+                            }
+                            TextButton(onClick = onRefreshUrl) {
+                                Text(stringResource(R.string.action_refresh_url))
+                            }
+                        }
+                    }
                 }
             }
-
-            // Compact 2-Column Metadata Grid
             Surface(
                 shape = sectionShape,
                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.28f),
@@ -364,8 +417,6 @@ internal fun DownloadDetailsSheet(
                     }
                 }
             }
-
-            // Transfer Controls Card (Connections + Inline Speed Limit)
             if (editable || item.speedLimitBytesPerSec > 0L) {
                 Surface(
                     shape = sectionShape,
@@ -411,35 +462,80 @@ internal fun DownloadDetailsSheet(
                             steps = (NetworkModule.MAX_CONNECTIONS_PER_HOST - 1).coerceAtLeast(0),
                             enabled = editable
                         )
-                        Row(
+                        Column(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            OutlinedTextField(
-                                value = speedLimit,
-                                onValueChange = { speedLimit = it.filter(Char::isDigit) },
-                                label = { Text(stringResource(R.string.download_details_speed_limit)) },
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                singleLine = true,
-                                enabled = editable,
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier.weight(1f)
+                            Text(
+                                text = stringResource(R.string.download_details_speed_limit),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontWeight = FontWeight.Medium
                             )
-                            Button(
-                                onClick = { onChangeSpeedLimitKbps(speedLimit.toLongOrNull() ?: 0L) },
-                                enabled = editable,
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.height(52.dp)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(stringResource(R.string.action_save))
+                                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = MaterialTheme.colorScheme.surface,
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (speedLimit.isNotEmpty() && editable) {
+                                                MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                                            } else {
+                                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
+                                            }
+                                        ),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(40.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .padding(horizontal = 11.dp),
+                                            contentAlignment = Alignment.CenterStart
+                                        ) {
+                                            if (speedLimit.isEmpty()) {
+                                                Text(
+                                                    text = "0",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                                                )
+                                            }
+                                            BasicTextField(
+                                                value = speedLimit,
+                                                onValueChange = { speedLimit = it.filter(Char::isDigit) },
+                                                enabled = editable,
+                                                singleLine = true,
+                                                textStyle = MaterialTheme.typography.bodySmall.copy(
+                                                    color = if (editable) MaterialTheme.colorScheme.onSurface
+                                                    else MaterialTheme.colorScheme.onSurfaceVariant
+                                                ),
+                                                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                        }
+                                    }
+                                }
+                                Button(
+                                    onClick = { onChangeSpeedLimitKbps(speedLimit.toLongOrNull() ?: 0L) },
+                                    enabled = editable,
+                                    shape = RoundedCornerShape(10.dp),
+                                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
+                                    modifier = Modifier.height(40.dp)
+                                ) {
+                                    Text(stringResource(R.string.action_save))
+                                }
                             }
                         }
                     }
                 }
             }
-
-            // Conditional SHA-256 Card
             if (showHashSection) {
                 Surface(
                     shape = sectionShape,
@@ -469,8 +565,6 @@ internal fun DownloadDetailsSheet(
                     }
                 }
             }
-
-            // Conditional Live Segments
             if (showSegments) {
                 Surface(
                     shape = sectionShape,

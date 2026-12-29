@@ -12,19 +12,33 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.sp
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.automirrored.filled.List
-import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -33,23 +47,27 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.udm.R
+import com.udm.archive.ArchivePreviewSheet
+import com.udm.archive.ArchiveViewModel
 import com.udm.capture.ShareIntentParser
 import com.udm.common.ContextLocale
 import com.udm.common.LocaleNumbers
 import com.udm.designsystem.ThemeTokens
-import com.udm.archive.ArchivePreviewSheet
-import com.udm.archive.ArchiveViewModel
 import com.udm.designsystem.TylosTheme
 import com.udm.torrent.MagnetUriParser
 import com.udm.torrent.TorrentPreviewSheet
 import com.udm.torrent.TorrentUiEvent
 import com.udm.torrent.TorrentViewModel
-import androidx.compose.runtime.saveable.rememberSaveable
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
+
 @Composable
 fun TylosAppRoot(
     sharedPayload: ShareIntentParser.Payload?,
@@ -71,6 +89,12 @@ fun TylosAppRoot(
     var dialogSuggestedName by rememberSaveable { mutableStateOf("") }
     var bulkInitialText by rememberSaveable { mutableStateOf<String?>(null) }
 
+    val safeRoute = selectedRoute.coerceIn(0, 2)
+    LaunchedEffect(selectedRoute) {
+        if (selectedRoute != safeRoute) {
+            selectedRoute = safeRoute
+        }
+    }
 
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -157,12 +181,12 @@ fun TylosAppRoot(
         var navBarHeightPx by remember { mutableFloatStateOf(with(density) { 80.dp.toPx() }) }
         val navBarHeightDp = with(density) { navBarHeightPx.toDp() }
 
-        LaunchedEffect(selectedRoute) {
-            if (selectedRoute != 2) {
+        LaunchedEffect(safeRoute) {
+            if (safeRoute != 1) {
                 hideBrowserBottomBar = false
             }
         }
-        val isNavHidden = selectedRoute == 2 && hideBrowserBottomBar
+        val isNavHidden = safeRoute == 1 && hideBrowserBottomBar
         val navBarTranslationY by animateFloatAsState(
             targetValue = if (isNavHidden) navBarHeightPx else 0f,
             animationSpec = tween(durationMillis = 200),
@@ -174,7 +198,6 @@ fun TylosAppRoot(
             label = "app_content_bottom_pad"
         )
 
-
         Box(modifier = Modifier.fillMaxSize()) {
             Scaffold(
                 contentWindowInsets = WindowInsets.statusBars,
@@ -185,7 +208,7 @@ fun TylosAppRoot(
                     )
                 },
                 topBar = {
-                    if (clipboardSuggestion != null && (selectedRoute == 0 || selectedRoute == 1)) {
+                    if (clipboardSuggestion != null && safeRoute == 0) {
                         val clipboardEmptyMsg = stringResource(R.string.browser_clipboard_empty)
                         Surface(
                             color = primaryAccent.copy(alpha = 0.14f),
@@ -255,8 +278,8 @@ fun TylosAppRoot(
                             bottom = contentBottomPadding
                         )
                 ) {
-                    when (selectedRoute) {
-                        0 -> HomeScreen(
+                    when (safeRoute) {
+                        0 -> DownloadsScreen(
                             viewModel = viewModel,
                             onOpenAddDialog = { url ->
                                 if (MagnetUriParser.isMagnetUri(url)) {
@@ -266,118 +289,129 @@ fun TylosAppRoot(
                                     dialogSuggestedName = ""
                                 }
                             },
-                            onNavigateToDownloads = { selectedRoute = 1 },
-                            onNavigateToBrowser = { selectedRoute = 2 },
+                            onNavigateToBrowser = { selectedRoute = 1 },
                             onPreviewArchive = { archiveViewModel.openForDownload(it) },
                             onPickTorrentFile = { torrentViewModel.openFromTorrentUri(it) },
                             onEditTorrent = { torrentViewModel.openEditorForDownload(it) }
                         )
-                        1 -> DownloadsScreen(
+                        1 -> BrowserScreen(
                             viewModel = viewModel,
-                            onOpenAddDialog = { url ->
-                                if (MagnetUriParser.isMagnetUri(url)) {
-                                    torrentViewModel.openFromMagnet(url)
-                                } else {
-                                    dialogInitialUrl = url
-                                    dialogSuggestedName = ""
-                                }
-                            },
-                            onNavigateToBrowser = { selectedRoute = 2 },
-                            onPreviewArchive = { archiveViewModel.openForDownload(it) },
-                            onPickTorrentFile = { torrentViewModel.openFromTorrentUri(it) },
-                            onEditTorrent = { torrentViewModel.openEditorForDownload(it) }
-                        )
-                        2 -> BrowserScreen(
-                            viewModel = viewModel,
-                            onNavigateToDownloads = { selectedRoute = 1 },
+                            onNavigateToDownloads = { selectedRoute = 0 },
                             onOpenMagnet = { torrentViewModel.openFromMagnet(it) },
                             bottomNavClearance = 0.dp,
                             onImmersiveModeChange = { hideBrowserBottomBar = it }
                         )
-                        3 -> ToolsAndFilesScreen(
+                        else -> ToolsAndFilesScreen(
                             viewModel = viewModel,
                             onPreviewArchive = { archiveViewModel.openForDownload(it) }
                         )
                     }
                 }
             }
+            val pendingBadgeCount = queueStats.activeCount + queueStats.queuedCount + queueStats.pausedCount
+            val isActivelyRunning = queueStats.activeCount > 0
+            val badgeText = remember(pendingBadgeCount, locale) {
+                when {
+                    pendingBadgeCount <= 0 -> null
+                    pendingBadgeCount > 99 -> "${LocaleNumbers.integer(locale).format(99L)}+"
+                    else -> LocaleNumbers.integer(locale).format(pendingBadgeCount.toLong())
+                }
+            }
+            val dockShape = RoundedCornerShape(24.dp)
+            val dockShadowColor = Color(0xFF0F172A).copy(alpha = 0.10f)
 
-            NavigationBar(
-                containerColor = navBarContainerColor,
-                tonalElevation = 3.dp,
+            Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
                     .onGloballyPositioned { coords ->
                         if (coords.size.height > 0) {
                             navBarHeightPx = coords.size.height.toFloat()
                         }
                     }
                     .graphicsLayer { translationY = navBarTranslationY }
+                    .navigationBarsPadding()
+                    .padding(horizontal = 14.dp, vertical = 10.dp)
             ) {
-                val itemColors = NavigationBarItemDefaults.colors(
-                    selectedIconColor = primaryAccent,
-                    selectedTextColor = primaryAccent,
-                    indicatorColor = primaryAccent.copy(alpha = 0.16f)
-                )
-
-                NavigationBarItem(
-                    selected = selectedRoute == 0,
-                    onClick = { selectedRoute = 0 },
-                    colors = itemColors,
-                    icon = { Icon(Icons.Default.Home, contentDescription = null) },
-                    label = { Text(stringResource(R.string.nav_home)) }
-                )
-                val pendingBadgeCount = queueStats.activeCount + queueStats.queuedCount + queueStats.pausedCount
-                NavigationBarItem(
-                    selected = selectedRoute == 1,
-                    onClick = { selectedRoute = 1 },
-                    colors = itemColors,
-                    icon = {
-                        BadgedBox(
-                            badge = {
-                                if (pendingBadgeCount > 0) {
-                                    val isActivelyRunning = queueStats.activeCount > 0
-                                    val badgeText = if (pendingBadgeCount > 99) {
-                                        "${LocaleNumbers.integer(locale).format(99L)}+"
-                                    } else {
-                                        LocaleNumbers.integer(locale).format(pendingBadgeCount.toLong())
-                                    }
-                                    Badge(
-                                        containerColor = if (isActivelyRunning) {
-                                            MaterialTheme.colorScheme.primary
-                                        } else {
-                                            MaterialTheme.colorScheme.secondaryContainer
-                                        },
-                                        contentColor = if (isActivelyRunning) {
-                                            MaterialTheme.colorScheme.onPrimary
-                                        } else {
-                                            MaterialTheme.colorScheme.onSecondaryContainer
-                                        }
-                                    ) {
-                                        Text(badgeText)
-                                    }
-                                }
+                Surface(
+                    shape = dockShape,
+                    color = navBarContainerColor,
+                    tonalElevation = 0.dp,
+                    shadowElevation = 0.dp,
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(
+                            alpha = if (isLightAppBackground) 0.58f else 0.36f
+                        )
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(
+                            if (isLightAppBackground) {
+                                Modifier.shadow(
+                                    elevation = 4.dp,
+                                    shape = dockShape,
+                                    clip = false,
+                                    ambientColor = dockShadowColor,
+                                    spotColor = dockShadowColor
+                                )
+                            } else {
+                                Modifier
                             }
-                        ) {
-                            Icon(Icons.AutoMirrored.Filled.List, contentDescription = null)
+                        )
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(5.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        FloatingDockItem(
+                            label = stringResource(R.string.nav_downloads),
+                            selected = safeRoute == 0,
+                            primaryAccent = primaryAccent,
+                            isLightTheme = isLightAppBackground,
+                            badgeText = badgeText,
+                            badgeContainerColor = if (isActivelyRunning) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.secondary
+                            },
+                            badgeContentColor = if (isActivelyRunning) {
+                                MaterialTheme.colorScheme.onPrimary
+                            } else {
+                                MaterialTheme.colorScheme.onSecondary
+                            },
+                            onClick = { selectedRoute = 0 },
+                            modifier = Modifier.weight(if (badgeText != null) 1.18f else 1f)
+                        ) { tint, sel ->
+                            NavDownloadsGlyph(color = tint, selected = sel, size = 18.dp)
                         }
-                    },
-                    label = { Text(stringResource(R.string.nav_downloads)) }
-                )
-                NavigationBarItem(
-                    selected = selectedRoute == 2,
-                    onClick = { selectedRoute = 2 },
-                    colors = itemColors,
-                    icon = { Icon(Icons.Default.Search, contentDescription = null) },
-                    label = { Text(stringResource(R.string.nav_browser)) }
-                )
-                NavigationBarItem(
-                    selected = selectedRoute == 3,
-                    onClick = { selectedRoute = 3 },
-                    colors = itemColors,
-                    icon = { Icon(Icons.Default.Settings, contentDescription = null) },
-                    label = { Text(stringResource(R.string.nav_settings)) }
-                )
+
+                        FloatingDockItem(
+                            label = stringResource(R.string.nav_browser),
+                            selected = safeRoute == 1,
+                            primaryAccent = primaryAccent,
+                            isLightTheme = isLightAppBackground,
+                            onClick = { selectedRoute = 1 },
+                            modifier = Modifier.weight(if (badgeText != null) 0.91f else 1f)
+                        ) { tint, sel ->
+                            NavBrowserGlyph(color = tint, selected = sel, size = 18.dp)
+                        }
+
+                        FloatingDockItem(
+                            label = stringResource(R.string.nav_settings),
+                            selected = safeRoute == 2,
+                            primaryAccent = primaryAccent,
+                            isLightTheme = isLightAppBackground,
+                            onClick = { selectedRoute = 2 },
+                            modifier = Modifier.weight(if (badgeText != null) 0.91f else 1f)
+                        ) { tint, sel ->
+                            NavSettingsGearGlyph(color = tint, selected = sel, size = 18.dp)
+                        }
+                    }
+                }
             }
         }
 
@@ -385,6 +419,8 @@ fun TylosAppRoot(
             AddDownloadDialog(
                 initialUrl = url,
                 initialFileName = dialogSuggestedName,
+                showModeTabs = url.isBlank(),
+                onPickTorrentFile = { torrentViewModel.openFromTorrentUri(it) },
                 viewModel = viewModel,
                 onOpenMagnet = { torrentViewModel.openFromMagnet(it) },
                 onDismiss = {
@@ -406,11 +442,255 @@ fun TylosAppRoot(
     }
 }
 
+@Composable
+private fun NavDownloadsGlyph(
+    color: Color,
+    selected: Boolean,
+    size: Dp = 22.dp
+) {
+    Canvas(modifier = Modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val sw = (if (selected) 2.1.dp else 1.8.dp).toPx()
+        val stroke = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round)
+
+        drawLine(
+            color = color,
+            start = Offset(w * 0.50f, h * 0.15f),
+            end = Offset(w * 0.50f, h * 0.63f),
+            strokeWidth = sw,
+            cap = StrokeCap.Round
+        )
+        val arrowHead = Path().apply {
+            moveTo(w * 0.29f, h * 0.44f)
+            lineTo(w * 0.50f, h * 0.65f)
+            lineTo(w * 0.71f, h * 0.44f)
+        }
+        drawPath(arrowHead, color = color, style = stroke)
+
+        val tray = Path().apply {
+            moveTo(w * 0.16f, h * 0.64f)
+            lineTo(w * 0.16f, h * 0.78f)
+            quadraticTo(w * 0.16f, h * 0.85f, w * 0.24f, h * 0.85f)
+            lineTo(w * 0.76f, h * 0.85f)
+            quadraticTo(w * 0.84f, h * 0.85f, w * 0.84f, h * 0.78f)
+            lineTo(w * 0.84f, h * 0.64f)
+        }
+        drawPath(tray, color = color, style = stroke)
+    }
+}
+@Composable
+private fun NavBrowserGlyph(
+    color: Color,
+    selected: Boolean,
+    size: Dp = 22.dp
+) {
+    Canvas(modifier = Modifier.size(size)) {
+        val s = minOf(this.size.width, this.size.height) / 24f
+        val ox = (this.size.width - 24f * s) / 2f
+        val oy = (this.size.height - 24f * s) / 2f
+        fun x(v: Float) = ox + v * s
+        fun y(v: Float) = oy + v * s
+
+        val outerSw = (if (selected) 2.05f else 1.75f) * s
+        val landSw = 1.65f * s
+        val landStroke = Stroke(width = landSw, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        val center = Offset(x(12f), y(12f))
+        val radius = 9.2f * s
+
+        val globeClip = Path().apply {
+            addOval(Rect(center = center, radius = radius))
+        }
+
+        clipPath(globeClip) {
+            if (selected) {
+                drawCircle(
+                    color = color.copy(alpha = 0.14f),
+                    radius = radius,
+                    center = center
+                )
+            }
+
+            val landFillAlpha = if (selected) 0.28f else 0.14f
+
+            val westCoast = Path().apply {
+                moveTo(x(5.2f), y(9.2f))
+                cubicTo(x(6.8f), y(8.8f), x(8.3f), y(9.7f), x(9.2f), y(10.9f))
+                cubicTo(x(10.0f), y(11.9f), x(9.5f), y(13.4f), x(8.6f), y(14.4f))
+                cubicTo(x(7.9f), y(15.1f), x(8.4f), y(16.6f), x(9.4f), y(17.4f))
+                lineTo(x(8.6f), y(19.9f))
+            }
+            val westFill = Path().apply {
+                addPath(westCoast)
+                lineTo(x(2.0f), y(20.0f))
+                lineTo(x(2.0f), y(9.2f))
+                close()
+            }
+            drawPath(westFill, color = color.copy(alpha = landFillAlpha))
+            drawPath(westCoast, color = color, style = landStroke)
+
+            val eastCoast = Path().apply {
+                moveTo(x(13.6f), y(3.2f))
+                lineTo(x(13.1f), y(6.0f))
+                cubicTo(x(12.9f), y(7.1f), x(13.8f), y(8.0f), x(14.9f), y(8.0f))
+                lineTo(x(16.2f), y(8.0f))
+                cubicTo(x(17.2f), y(8.0f), x(17.9f), y(8.9f), x(17.6f), y(9.9f))
+                lineTo(x(17.0f), y(11.8f))
+                cubicTo(x(16.7f), y(12.7f), x(15.8f), y(13.3f), x(14.9f), y(13.3f))
+                cubicTo(x(14.1f), y(13.3f), x(13.5f), y(13.9f), x(13.5f), y(14.7f))
+                lineTo(x(13.5f), y(15.6f))
+                cubicTo(x(13.5f), y(16.4f), x(14.1f), y(17.1f), x(14.9f), y(17.3f))
+                lineTo(x(16.8f), y(17.8f))
+            }
+            val eastFill = Path().apply {
+                addPath(eastCoast)
+                lineTo(x(22.0f), y(17.8f))
+                lineTo(x(22.0f), y(2.5f))
+                lineTo(x(13.6f), y(2.5f))
+                close()
+            }
+            drawPath(eastFill, color = color.copy(alpha = landFillAlpha))
+            drawPath(eastCoast, color = color, style = landStroke)
+        }
+
+        drawCircle(
+            color = color,
+            radius = radius,
+            center = center,
+            style = Stroke(width = outerSw)
+        )
+    }
+}
+@Composable
+private fun NavSettingsGearGlyph(
+    color: Color,
+    selected: Boolean,
+    size: Dp = 22.dp
+) {
+    Canvas(modifier = Modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val cx = w * 0.5f
+        val cy = h * 0.5f
+        val rOuter = minOf(w, h) * 0.43f
+        val rInner = rOuter * 0.75f
+        val rHole = rOuter * 0.34f
+        val sw = (if (selected) 1.95.dp else 1.7.dp).toPx()
+        val teeth = 8
+        val step = (2.0 * PI) / teeth
+
+        val gearPath = Path()
+        for (i in 0 until teeth) {
+            val base = i * step - PI / 2.0
+            val a0 = base - 0.17 * step
+            val a1 = base - 0.10 * step
+            val a2 = base + 0.10 * step
+            val a3 = base + 0.17 * step
+
+            val x0 = cx + (rInner * cos(a0)).toFloat()
+            val y0 = cy + (rInner * sin(a0)).toFloat()
+            val x1 = cx + (rOuter * cos(a1)).toFloat()
+            val y1 = cy + (rOuter * sin(a1)).toFloat()
+            val x2 = cx + (rOuter * cos(a2)).toFloat()
+            val y2 = cy + (rOuter * sin(a2)).toFloat()
+            val x3 = cx + (rInner * cos(a3)).toFloat()
+            val y3 = cy + (rInner * sin(a3)).toFloat()
+
+            if (i == 0) {
+                gearPath.moveTo(x0, y0)
+            } else {
+                gearPath.lineTo(x0, y0)
+            }
+            gearPath.lineTo(x1, y1)
+            gearPath.lineTo(x2, y2)
+            gearPath.lineTo(x3, y3)
+        }
+        gearPath.close()
+
+        drawPath(
+            path = gearPath,
+            color = color,
+            style = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
+        drawCircle(
+            color = color,
+            radius = rHole,
+            center = Offset(cx, cy),
+            style = Stroke(width = sw)
+        )
+    }
+}
+@Composable
+private fun FloatingDockItem(
+    label: String,
+    selected: Boolean,
+    primaryAccent: Color,
+    isLightTheme: Boolean,
+    badgeText: String? = null,
+    badgeContainerColor: Color = primaryAccent,
+    badgeContentColor: Color = MaterialTheme.colorScheme.onPrimary,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    icon: @Composable (tint: Color, selected: Boolean) -> Unit
+) {
+    val itemShape = RoundedCornerShape(18.dp)
+    val bgColor = if (selected) {
+        primaryAccent.copy(alpha = if (isLightTheme) 0.14f else 0.18f)
+    } else {
+        Color.Transparent
+    }
+    val fgColor = if (selected) {
+        primaryAccent
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
+
+    Row(
+        modifier = modifier
+            .height(42.dp)
+            .clip(itemShape)
+            .background(bgColor)
+            .clickable(role = Role.Tab, onClick = onClick)
+            .padding(horizontal = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        icon(fgColor, selected)
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            color = fgColor,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
+        )
+        if (!badgeText.isNullOrBlank()) {
+            Box(
+                modifier = Modifier
+                    .height(16.dp)
+                    .defaultMinSize(minWidth = 16.dp)
+                    .clip(CircleShape)
+                    .background(badgeContainerColor)
+                    .padding(horizontal = 4.5.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = badgeText,
+                    fontSize = 10.sp,
+                    lineHeight = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = badgeContentColor,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+        }
+    }
+}
+
 private tailrec fun Context.findRootActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.findRootActivity()
     else -> null
 }
-
-
-

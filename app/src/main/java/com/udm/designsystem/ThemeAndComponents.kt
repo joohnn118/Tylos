@@ -1,11 +1,14 @@
 package com.udm.designsystem
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -14,14 +17,23 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
@@ -90,12 +102,12 @@ data class ThemeTokens(
     val pausedHex: String = "#FBBF24",
     val completedHex: String = "#34D399",
     val failedHex: String = "#F87171",
-    val verifyingHex: String = "#60A5FA",
+    val verifyingHex: String = "#A78BFA",
     val publishingHex: String = "#A78BFA",
     val density: LayoutDensity = LayoutDensity.STANDARD,
     val animationLevel: AnimationLevel = AnimationLevel.FULL,
     val cornerStyle: CornerStyle = CornerStyle.ROUND,
-    val progressStyle: ProgressStyle = ProgressStyle.LIVING_STREAMS,
+    val progressStyle: ProgressStyle = ProgressStyle.CLASSIC_BAR,
     val fontScale: Float = 1.0f,
     val usePersianFont: Boolean = true
 ) {
@@ -112,15 +124,13 @@ data class ThemeTokens(
             LayoutDensity.STANDARD -> 10.dp
             LayoutDensity.COMFORTABLE -> 14.dp
         }
-
     val cardCornerRadius: Dp
         get() = when (cornerStyle) {
-            CornerStyle.SHARP -> 4.dp
-            CornerStyle.SOFT -> 10.dp
-            CornerStyle.ROUND -> 16.dp
-            CornerStyle.PILL -> 24.dp
+            CornerStyle.SHARP -> 5.dp
+            CornerStyle.SOFT -> 9.dp
+            CornerStyle.ROUND -> 13.dp
+            CornerStyle.PILL -> 20.dp
         }
-
     fun colorHexFor(slot: ThemeTokenSlot): String = when (slot) {
         ThemeTokenSlot.PRIMARY -> primaryHex
         ThemeTokenSlot.SECONDARY -> secondaryHex
@@ -161,10 +171,11 @@ data class ThemeTokens(
         DownloadStatus.PAUSED -> parseColor(pausedHex, Color(0xFFFBBF24))
         DownloadStatus.COMPLETED -> parseColor(completedHex, Color(0xFF34D399))
         DownloadStatus.FAILED, DownloadStatus.CANCELLED -> parseColor(failedHex, Color(0xFFF87171))
-        DownloadStatus.VERIFYING -> parseColor(verifyingHex, Color(0xFF60A5FA))
+        DownloadStatus.VERIFYING -> parseColor(verifyingHex, Color(0xFFA78BFA))
         DownloadStatus.PUBLISHING -> parseColor(publishingHex, Color(0xFFA78BFA))
     }
-
+    fun scheduleColor(isLightSurface: Boolean): Color =
+        if (isLightSurface) Color(0xFF4F46E5) else Color(0xFF818CF8)
     fun hasSamePaletteAs(other: ThemeTokens): Boolean =
         primaryHex == other.primaryHex &&
                 secondaryHex == other.secondaryHex &&
@@ -183,106 +194,176 @@ data class ThemeTokens(
 
     companion object {
         private val json = Json { ignoreUnknownKeys = true; prettyPrint = true; encodeDefaults = true }
-
-        val DefaultDark = ThemeTokens()
-
-        val DefaultLight = ThemeTokens(
-            primaryHex = "#1D4ED8",
-            secondaryHex = "#0284C7",
-            backgroundHex = "#F8FAFC",
+        val DefaultDark = ThemeTokens(
+            primaryHex = "#38BDF8",
+            secondaryHex = "#F59E0B",
+            backgroundHex = "#0B111A",
+            surfaceHex = "#131C28",
+            navigationBarHex = "#131C28",
+            textPrimaryHex = "#F1F5F9",
+            textSecondaryHex = "#94A3B8",
+            activeHex = "#38BDF8",
+            queuedHex = "#94A3B8",
+            pausedHex = "#F59E0B",
+            completedHex = "#34D399",
+            failedHex = "#F87171",
+            verifyingHex = "#A78BFA",
+            publishingHex = "#A78BFA"
+        )
+        val TylosDefault = ThemeTokens(
+            primaryHex = "#4D6B3C",
+            secondaryHex = "#C26D1F",
+            backgroundHex = "#ECECE4",
+            surfaceHex = "#F9F9F5",
+            navigationBarHex = "#F9F9F5",
+            textPrimaryHex = "#1C1F1A",
+            textSecondaryHex = "#5E6459",
+            activeHex = "#0284C7",
+            queuedHex = "#6B7264",
+            pausedHex = "#B45309",
+            completedHex = "#2D7A46",
+            failedHex = "#DC2626",
+            verifyingHex = "#7C3AED",
+            publishingHex = "#7C3AED"
+        )
+        val DefaultLight = TylosDefault
+        val TylosCobalt = ThemeTokens(
+            primaryHex = "#0F52BA",
+            secondaryHex = "#0E7490",
+            backgroundHex = "#E8EEF4",
             surfaceHex = "#FFFFFF",
             navigationBarHex = "#FFFFFF",
             textPrimaryHex = "#0F172A",
             textSecondaryHex = "#475569",
-            activeHex = "#059669",
-            queuedHex = "#64748B",
+            activeHex = "#0EA5E9",
+            queuedHex = "#5B7BA8",
             pausedHex = "#B45309",
-            completedHex = "#059669",
+            completedHex = "#0F766E",
             failedHex = "#DC2626",
-            verifyingHex = "#2563EB",
+            verifyingHex = "#7C3AED",
+            publishingHex = "#7C3AED"
+        )
+        val WarmCeramic = ThemeTokens(
+            primaryHex = "#C85A28",
+            secondaryHex = "#221E1A",
+            backgroundHex = "#F0E8DA",
+            surfaceHex = "#FBF8F2",
+            navigationBarHex = "#FBF8F2",
+            textPrimaryHex = "#221E1A",
+            textSecondaryHex = "#665B50",
+            activeHex = "#C85A28",
+            queuedHex = "#7A6F63",
+            pausedHex = "#B45309",
+            completedHex = "#15803D",
+            failedHex = "#B91C1C",
+            verifyingHex = "#7C3AED",
             publishingHex = "#7C3AED"
         )
 
-        val AmoledBlack = ThemeTokens(
-            primaryHex = "#38BDF8",
-            secondaryHex = "#818CF8",
-            backgroundHex = "#000000",
-            surfaceHex = "#0A0E14",
-            navigationBarHex = "#000000",
+        val Paddock = ThemeTokens(
+            primaryHex = "#E11D48",
+            secondaryHex = "#FACC15",
+            backgroundHex = "#0C1B3A",
+            surfaceHex = "#142850",
+            navigationBarHex = "#0C1B3A",
             textPrimaryHex = "#F8FAFC",
             textSecondaryHex = "#94A3B8",
-            activeHex = "#22C55E",
+            activeHex = "#38BDF8",
             queuedHex = "#94A3B8",
-            pausedHex = "#F59E0B",
-            completedHex = "#22C55E",
-            failedHex = "#EF4444",
-            verifyingHex = "#38BDF8",
-            publishingHex = "#A855F7"
-        )
-
-        val HighContrastDark = ThemeTokens(
-            primaryHex = "#7DD3FC",
-            secondaryHex = "#FDE047",
-            backgroundHex = "#000000",
-            surfaceHex = "#121212",
-            navigationBarHex = "#000000",
-            textPrimaryHex = "#FFFFFF",
-            textSecondaryHex = "#E2E8F0",
-            activeHex = "#4ADE80",
-            queuedHex = "#CBD5E1",
             pausedHex = "#FACC15",
-            completedHex = "#4ADE80",
-            failedHex = "#FCA5A5",
-            verifyingHex = "#7DD3FC",
-            publishingHex = "#D8B4FE"
+            completedHex = "#34D399",
+            failedHex = "#FB7185",
+            verifyingHex = "#A78BFA",
+            publishingHex = "#A78BFA"
         )
 
-        val WarmDusk = ThemeTokens(
-            primaryHex = "#F59E0B",
-            secondaryHex = "#FB923C",
-            backgroundHex = "#14110F",
-            surfaceHex = "#1E1916",
-            navigationBarHex = "#1E1916",
-            textPrimaryHex = "#FAF5F0",
-            textSecondaryHex = "#B8AEA4",
-            activeHex = "#34D399",
-            queuedHex = "#A8A29E",
-            pausedHex = "#FBBF24",
+        val Papaya = ThemeTokens(
+            primaryHex = "#FF8000",
+            secondaryHex = "#47C7FC",
+            backgroundHex = "#101214",
+            surfaceHex = "#181B1F",
+            navigationBarHex = "#101214",
+            textPrimaryHex = "#F3F4F6",
+            textSecondaryHex = "#9CA3AF",
+            activeHex = "#47C7FC",
+            queuedHex = "#9CA3AF",
+            pausedHex = "#FF8000",
             completedHex = "#34D399",
             failedHex = "#F87171",
-            verifyingHex = "#38BDF8",
-            publishingHex = "#C084FC"
+            verifyingHex = "#A78BFA",
+            publishingHex = "#A78BFA"
         )
 
-        val EmeraldStream = ThemeTokens(
-            primaryHex = "#10B981",
-            secondaryHex = "#2DD4BF",
-            backgroundHex = "#091512",
-            surfaceHex = "#10221D",
-            navigationBarHex = "#10221D",
-            textPrimaryHex = "#ECFDF5",
-            textSecondaryHex = "#99B8AE",
-            activeHex = "#34D399",
-            queuedHex = "#94A3B8",
-            pausedHex = "#FBBF24",
+        val Leonida = ThemeTokens(
+            primaryHex = "#FF5C8A",
+            secondaryHex = "#FFAC4B",
+            backgroundHex = "#191633",
+            surfaceHex = "#241F46",
+            navigationBarHex = "#191633",
+            textPrimaryHex = "#F5F3FF",
+            textSecondaryHex = "#B4AED6",
+            activeHex = "#FF5C8A",
+            queuedHex = "#A59EC9",
+            pausedHex = "#FFAC4B",
+            completedHex = "#34D399",
+            failedHex = "#FB7185",
+            verifyingHex = "#A78BFA",
+            publishingHex = "#A78BFA"
+        )
+        val TrackPoint = ThemeTokens(
+            primaryHex = "#E2231A",
+            secondaryHex = "#EAB308",
+            backgroundHex = "#000000",
+            surfaceHex = "#101012",
+            navigationBarHex = "#000000",
+            textPrimaryHex = "#F5F5F5",
+            textSecondaryHex = "#9E9E9E",
+            activeHex = "#38BDF8",
+            queuedHex = "#9E9E9E",
+            pausedHex = "#EAB308",
+            completedHex = "#22C55E",
+            failedHex = "#E2231A",
+            verifyingHex = "#A78BFA",
+            publishingHex = "#A78BFA"
+        )
+
+        val Arrakis = ThemeTokens(
+            primaryHex = "#D97724",
+            secondaryHex = "#38BDF8",
+            backgroundHex = "#120F0C",
+            surfaceHex = "#1C1712",
+            navigationBarHex = "#120F0C",
+            textPrimaryHex = "#F7F1E8",
+            textSecondaryHex = "#B3A494",
+            activeHex = "#38BDF8",
+            queuedHex = "#A89989",
+            pausedHex = "#D97724",
             completedHex = "#34D399",
             failedHex = "#F87171",
-            verifyingHex = "#38BDF8",
+            verifyingHex = "#A78BFA",
             publishingHex = "#A78BFA"
         )
 
         val builtInPresets: List<BuiltInThemePreset> = listOf(
-            BuiltInThemePreset("default_dark", "Oceanic Dark", "تاریک اقیانوسی", ThemeMode.DARK, DefaultDark),
-            BuiltInThemePreset("amoled_black", "AMOLED Black", "مشکی خالص (AMOLED)", ThemeMode.DARK, AmoledBlack),
-            BuiltInThemePreset("emerald_stream", "Emerald Stream", "جریان زمردی", ThemeMode.DARK, EmeraldStream),
-            BuiltInThemePreset("warm_dusk", "Warm Dusk", "غروب کهربایی", ThemeMode.DARK, WarmDusk),
-            BuiltInThemePreset("high_contrast", "High Contrast", "کنتراست بالا", ThemeMode.DARK, HighContrastDark),
-            BuiltInThemePreset("default_light", "Daylight Crisp", "روشن استاندارد", ThemeMode.LIGHT, DefaultLight)
+            BuiltInThemePreset("default_light", "Tylos Default", "پیش‌فرض تایلوس", ThemeMode.LIGHT, TylosDefault),
+            BuiltInThemePreset("tylos_cobalt", "Tylos Cobalt", "تایلوس کبالت", ThemeMode.LIGHT, TylosCobalt),
+            BuiltInThemePreset("warm_ceramic", "Warm Ceramic", "سرامیک گرم", ThemeMode.LIGHT, WarmCeramic),
+            BuiltInThemePreset("paddock", "Paddock", "پادوک", ThemeMode.DARK, Paddock),
+            BuiltInThemePreset("papaya", "Papaya", "پاپایا", ThemeMode.DARK, Papaya),
+            BuiltInThemePreset("leonida", "Leonida", "لئونیدا", ThemeMode.DARK, Leonida),
+            BuiltInThemePreset("trackpoint", "TrackPoint", "ترک‌پوینت", ThemeMode.DARK, TrackPoint),
+            BuiltInThemePreset("arrakis", "Arrakis", "آراکیس", ThemeMode.DARK, Arrakis)
         )
 
         fun findBuiltIn(id: String): ThemeTokens? =
-            builtInPresets.firstOrNull { it.id == id }?.tokens
-
+            builtInPresets.firstOrNull { it.id == id }?.tokens ?: when (id) {
+                "warm_olive", "aperture" -> TylosDefault
+                "default_dark" -> DefaultDark
+                "amoled_black", "high_contrast" -> TrackPoint
+                "warm_dusk" -> Arrakis
+                "emerald_stream" -> Paddock
+                else -> null
+            }
         fun parseColor(hex: String, fallback: Color = Color(0xFF38BDF8)): Color =
             runCatching {
                 val cleaned = hex.trim().removePrefix("#")
@@ -491,39 +572,72 @@ fun TylosTheme(
     val navBar = ThemeTokens.parseColor(effectiveTokens.navigationBarHex, surface)
     val onBg = ThemeTokens.parseColor(effectiveTokens.textPrimaryHex, if (useDark) Color(0xFFF1F5F9) else Color(0xFF0F172A))
     val onSurfaceVar = ThemeTokens.parseColor(effectiveTokens.textSecondaryHex, if (useDark) Color(0xFF94A3B8) else Color(0xFF475569))
+    val surfaceVariant = lerp(surface, onBg, if (useDark) 0.10f else 0.06f)
+    val primaryContainer = lerp(surface, primary, if (useDark) 0.24f else 0.14f)
+    val secondaryContainer = lerp(surface, primary, if (useDark) 0.18f else 0.10f)
+    val onSecondaryContainer = if (!useDark && ThemeTokens.contrastRatio(primary, secondaryContainer) >= 4.5f) {
+        primary
+    } else {
+        onBg
+    }
+    val outline = lerp(surface, onBg, if (useDark) 0.28f else 0.22f)
+    val outlineVariant = lerp(surface, onBg, if (useDark) 0.16f else 0.12f)
+    val tertiary = secondary
+    val tertiaryContainer = lerp(surface, secondary, if (useDark) 0.24f else 0.14f)
 
     val colorScheme = if (useDark) {
         darkColorScheme(
             primary = primary,
             onPrimary = ThemeTokens.autoOnColor(primary),
+            primaryContainer = primaryContainer,
+            onPrimaryContainer = onBg,
             secondary = secondary,
             onSecondary = ThemeTokens.autoOnColor(secondary),
+            secondaryContainer = secondaryContainer,
+            onSecondaryContainer = onSecondaryContainer,
+            tertiary = tertiary,
+            onTertiary = ThemeTokens.autoOnColor(tertiary),
+            tertiaryContainer = tertiaryContainer,
+            onTertiaryContainer = onBg,
             background = bg,
             surface = surface,
+            surfaceVariant = surfaceVariant,
             surfaceContainer = navBar,
             surfaceContainerLow = surface,
-            surfaceContainerHigh = surface,
+            surfaceContainerHigh = surfaceVariant,
             onBackground = onBg,
             onSurface = onBg,
-            onSurfaceVariant = onSurfaceVar
+            onSurfaceVariant = onSurfaceVar,
+            outline = outline,
+            outlineVariant = outlineVariant
         )
     } else {
         lightColorScheme(
             primary = primary,
             onPrimary = ThemeTokens.autoOnColor(primary),
+            primaryContainer = primaryContainer,
+            onPrimaryContainer = onBg,
             secondary = secondary,
             onSecondary = ThemeTokens.autoOnColor(secondary),
+            secondaryContainer = secondaryContainer,
+            onSecondaryContainer = onSecondaryContainer,
+            tertiary = tertiary,
+            onTertiary = ThemeTokens.autoOnColor(tertiary),
+            tertiaryContainer = tertiaryContainer,
+            onTertiaryContainer = onBg,
             background = bg,
             surface = surface,
+            surfaceVariant = surfaceVariant,
             surfaceContainer = navBar,
             surfaceContainerLow = surface,
-            surfaceContainerHigh = surface,
+            surfaceContainerHigh = surfaceVariant,
             onBackground = onBg,
             onSurface = onBg,
-            onSurfaceVariant = onSurfaceVar
+            onSurfaceVariant = onSurfaceVar,
+            outline = outline,
+            outlineVariant = outlineVariant
         )
     }
-
     val shapes = Shapes(
         small = RoundedCornerShape((effectiveTokens.cardCornerRadius.value * 0.6f).dp),
         medium = RoundedCornerShape(effectiveTokens.cardCornerRadius),
@@ -584,16 +698,34 @@ fun TylosTheme(
         )
     }
 }
-
 @Composable
 fun UdmCard(
     modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit
 ) {
     val tokens = TylosTheme.tokens
+    val isLightTheme = MaterialTheme.colorScheme.background.luminance() > 0.5f
+    val cardShape = RoundedCornerShape(tokens.cardCornerRadius)
+    val lightShadowTint = Color(0xFF0F172A).copy(alpha = 0.08f)
+
     Card(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(tokens.cardCornerRadius),
+        modifier = modifier
+            .fillMaxWidth()
+            .then(
+                if (isLightTheme) {
+                    Modifier.shadow(
+                        elevation = 1.5.dp,
+                        shape = cardShape,
+                        clip = false,
+                        ambientColor = lightShadowTint,
+                        spotColor = lightShadowTint
+                    )
+                } else {
+                    Modifier
+                }
+            ),
+        shape = cardShape,
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f)),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
     ) {
@@ -604,11 +736,6 @@ fun UdmCard(
         )
     }
 }
-
-/**
- * Living Streams progress visualizer: renders parallel segment lanes that merge cleanly
- * into a unified body upon completion, with reduced-motion and classic fallbacks.
- */
 @Composable
 fun LivingStreamsProgress(
     fraction: Float?,
@@ -678,14 +805,12 @@ fun LivingStreamsProgress(
                 }
             }
         }
-
-        ProgressStyle.THIN_LINE, ProgressStyle.CLASSIC_BAR -> {
-            val height = if (tokens.progressStyle == ProgressStyle.THIN_LINE) 3.dp else 7.dp
+        ProgressStyle.THIN_LINE -> {
             if (safeFraction == null) {
                 LinearProgressIndicator(
                     modifier = modifier
                         .fillMaxWidth()
-                        .height(height)
+                        .height(3.dp)
                         .clip(CircleShape),
                     color = indicatorColor,
                     trackColor = indicatorColor.copy(alpha = 0.18f)
@@ -695,11 +820,134 @@ fun LivingStreamsProgress(
                     progress = { safeFraction },
                     modifier = modifier
                         .fillMaxWidth()
-                        .height(height)
+                        .height(3.dp)
                         .clip(CircleShape),
                     color = indicatorColor,
                     trackColor = indicatorColor.copy(alpha = 0.18f)
                 )
+            }
+        }
+        ProgressStyle.CLASSIC_BAR -> {
+            val smoothFraction by animateFloatAsState(
+                targetValue = safeFraction ?: 0f,
+                animationSpec = tween(
+                    durationMillis = if (tokens.animationLevel == AnimationLevel.OFF) 0 else 240,
+                    easing = FastOutSlowInEasing
+                ),
+                label = "classic_bar_fill"
+            )
+            val displayFraction = if (tokens.animationLevel == AnimationLevel.OFF) {
+                safeFraction
+            } else {
+                safeFraction?.let { smoothFraction.coerceIn(0f, 1f) }
+            }
+
+            Canvas(
+                modifier = modifier
+                    .fillMaxWidth()
+                    .height(8.dp)
+            ) {
+                val w = size.width
+                val h = size.height
+                if (w <= 0f || h <= 0f) return@Canvas
+
+                val isRtl = layoutDirection == LayoutDirection.Rtl
+                val radius = CornerRadius(h / 2f, h / 2f)
+                val borderPx = 0.8.dp.toPx()
+
+                // Crisp flat track + hairline outline
+                drawRoundRect(
+                    color = indicatorColor.copy(alpha = 0.13f),
+                    topLeft = Offset.Zero,
+                    size = size,
+                    cornerRadius = radius
+                )
+                drawRoundRect(
+                    color = indicatorColor.copy(alpha = 0.22f),
+                    topLeft = Offset(borderPx / 2f, borderPx / 2f),
+                    size = Size((w - borderPx).coerceAtLeast(0f), (h - borderPx).coerceAtLeast(0f)),
+                    cornerRadius = radius,
+                    style = Stroke(width = borderPx)
+                )
+
+                // Subtle 25% / 50% / 75% reference ticks inside the track
+                val tickColor = indicatorColor.copy(alpha = 0.18f)
+                val tickInset = h * 0.28f
+                val tickStroke = 1.dp.toPx()
+                for (q in 1..3) {
+                    val tx = w * (q * 0.25f)
+                    drawLine(
+                        color = tickColor,
+                        start = Offset(tx, tickInset),
+                        end = Offset(tx, h - tickInset),
+                        strokeWidth = tickStroke,
+                        cap = StrokeCap.Round
+                    )
+                }
+
+                if (displayFraction == null) {
+                    val gliderW = w * 0.34f
+                    val travel = w + gliderW
+                    val rawStart = if (isRtl) {
+                        w - (travel * streamPhase)
+                    } else {
+                        (travel * streamPhase) - gliderW
+                    }
+                    val left = rawStart.coerceIn(0f, w)
+                    val right = (rawStart + gliderW).coerceIn(0f, w)
+                    if (right > left) {
+                        drawRoundRect(
+                            color = indicatorColor,
+                            topLeft = Offset(left, 0f),
+                            size = Size(right - left, h),
+                            cornerRadius = radius
+                        )
+                    }
+                } else if (displayFraction > 0.001f) {
+                    val fillW = (w * displayFraction).coerceAtLeast(h.coerceAtMost(w))
+                    val fillLeft = if (isRtl) (w - fillW).coerceAtLeast(0f) else 0f
+                    val fillClip = Path().apply {
+                        addRoundRect(
+                            RoundRect(
+                                left = fillLeft,
+                                top = 0f,
+                                right = fillLeft + fillW,
+                                bottom = h,
+                                cornerRadius = radius
+                            )
+                        )
+                    }
+                    clipPath(fillClip) {
+                        drawRect(
+                            color = indicatorColor,
+                            topLeft = Offset(fillLeft, 0f),
+                            size = Size(fillW, h)
+                        )
+                        // Subtle flat travelling flow pulse only while actively downloading
+                        if (animate && displayFraction < 0.995f && fillW > h * 1.5f) {
+                            val sheenW = (fillW * 0.38f).coerceIn(24.dp.toPx(), 72.dp.toPx())
+                            val travel = fillW + sheenW
+                            val sheenStart = if (isRtl) {
+                                (fillLeft + fillW) - (travel * streamPhase)
+                            } else {
+                                fillLeft - sheenW + (travel * streamPhase)
+                            }
+                            drawRect(
+                                brush = Brush.horizontalGradient(
+                                    colors = listOf(
+                                        Color.Transparent,
+                                        Color.White.copy(alpha = 0.28f),
+                                        Color.Transparent
+                                    ),
+                                    startX = sheenStart,
+                                    endX = sheenStart + sheenW
+                                ),
+                                topLeft = Offset(sheenStart, 0f),
+                                size = Size(sheenW, h)
+                            )
+                        }
+                    }
+                }
             }
         }
         ProgressStyle.LIVING_STREAMS -> {
@@ -765,20 +1013,20 @@ fun LivingStreamsProgress(
         }
     }
 }
-
 @Composable
 fun UdmProgressBar(
     fraction: Float?,
     indicatorColor: Color,
-    segmentCount: Int = 1
+    segmentCount: Int = 1,
+    isActive: Boolean = fraction == null || fraction < 1f
 ) {
     LivingStreamsProgress(
         fraction = fraction,
         indicatorColor = indicatorColor,
-        segmentCount = segmentCount
+        segmentCount = segmentCount,
+        isActive = isActive
     )
 }
-
 @Composable
 fun UdmFileNameText(name: String, modifier: Modifier = Modifier) {
     Text(
@@ -868,5 +1116,120 @@ fun UdmEmptyState(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center
         )
+    }
+}
+
+@Composable
+fun UdmSwitch(
+    checked: Boolean,
+    onCheckedChange: ((Boolean) -> Unit)?,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true
+) {
+    val tokens = TylosTheme.tokens
+    val isLight = MaterialTheme.colorScheme.surface.luminance() > 0.5f
+    val animDuration = if (tokens.animationLevel == AnimationLevel.OFF) 0 else 160
+
+    val thumbFraction by animateFloatAsState(
+        targetValue = if (checked) 1f else 0f,
+        animationSpec = tween(durationMillis = animDuration, easing = FastOutSlowInEasing),
+        label = "udm_switch_pos"
+    )
+
+    val primary = MaterialTheme.colorScheme.primary
+    val surface = MaterialTheme.colorScheme.surface
+    val onSurface = MaterialTheme.colorScheme.onSurface
+
+    val targetTrackColor = if (checked) {
+        primary.copy(alpha = if (isLight) 0.34f else 0.38f)
+    } else {
+        lerp(surface, onSurface, if (isLight) 0.20f else 0.18f)
+    }
+    val targetThumbColor = if (checked) {
+        primary
+    } else {
+        if (isLight) Color.White else lerp(surface, onSurface, 0.78f)
+    }
+    val targetThumbBorderColor = if (checked) {
+        Color.Transparent
+    } else {
+        if (isLight) lerp(surface, onSurface, 0.36f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)
+    }
+
+    val trackColor by animateColorAsState(
+        targetValue = targetTrackColor,
+        animationSpec = tween(durationMillis = animDuration),
+        label = "udm_switch_track"
+    )
+    val thumbColor by animateColorAsState(
+        targetValue = targetThumbColor,
+        animationSpec = tween(durationMillis = animDuration),
+        label = "udm_switch_thumb"
+    )
+    val thumbBorderColor by animateColorAsState(
+        targetValue = targetThumbBorderColor,
+        animationSpec = tween(durationMillis = animDuration),
+        label = "udm_switch_thumb_border"
+    )
+
+    val interactiveModifier = if (onCheckedChange != null) {
+        Modifier.toggleable(
+            value = checked,
+            enabled = enabled,
+            role = Role.Switch,
+            interactionSource = remember { MutableInteractionSource() },
+            indication = null,
+            onValueChange = onCheckedChange
+        )
+    } else {
+        Modifier
+    }
+
+    Box(
+        modifier = modifier
+            .then(interactiveModifier)
+            .size(width = 44.dp, height = 34.dp)
+            .alpha(if (enabled) 1f else 0.45f),
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(modifier = Modifier.size(width = 38.dp, height = 20.dp)) {
+            val w = size.width
+            val h = size.height
+            val trackH = 12.dp.toPx()
+            val trackPadX = 2.dp.toPx()
+            val trackW = (w - trackPadX * 2f).coerceAtLeast(0f)
+            val trackTop = (h - trackH) / 2f
+            val trackRadius = trackH / 2f
+
+            drawRoundRect(
+                color = trackColor,
+                topLeft = Offset(trackPadX, trackTop),
+                size = Size(trackW, trackH),
+                cornerRadius = CornerRadius(trackRadius, trackRadius)
+            )
+
+            val thumbRadius = 8.5.dp.toPx()
+            val minCenterX = thumbRadius + 1.5.dp.toPx()
+            val maxCenterX = w - thumbRadius - 1.5.dp.toPx()
+            val isRtl = layoutDirection == LayoutDirection.Rtl
+            val effectivePos = if (isRtl) 1f - thumbFraction else thumbFraction
+            val centerX = minCenterX + (maxCenterX - minCenterX) * effectivePos
+            val center = Offset(centerX, h / 2f)
+
+            drawCircle(
+                color = thumbColor,
+                radius = thumbRadius,
+                center = center
+            )
+            if (thumbBorderColor.alpha > 0.01f) {
+                val borderW = 1.25.dp.toPx()
+                drawCircle(
+                    color = thumbBorderColor,
+                    radius = thumbRadius - borderW / 2f,
+                    center = center,
+                    style = Stroke(width = borderW)
+                )
+            }
+        }
     }
 }

@@ -2,11 +2,15 @@ package com.udm.browser
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Bitmap
+import android.media.AudioManager
 import android.net.Uri
+import androidx.core.content.ContextCompat
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -205,11 +209,16 @@ fun TylosBrowserScreen(
     var longPressTarget by remember { mutableStateOf<WebLongPressTarget?>(null) }
     var harvestedLinks by remember { mutableStateOf<List<HarvestedPageLink>?>(null) }
     var harvestedBulkText by remember { mutableStateOf<String?>(null) }
+    var harvestedSessionSnapshot by remember { mutableStateOf<BrowserSessionSnapshot?>(null) }
     var tabBadgePulseKey by remember { mutableIntStateOf(0) }
     var customFullscreenView by remember { mutableStateOf<View?>(null) }
     var customFullscreenCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
+    var blockedRedirect by remember { mutableStateOf<BlockedRedirectNotice?>(null) }
+    val allowedRedirectUrls = remember { ConcurrentHashMap<String, Long>() }
+    val tabLoadedFlags = remember { ConcurrentHashMap<String, Boolean>() }
+    val screenOffPausedKeys = remember { mutableSetOf<String>() }
+    var timersPausedForScreenOff by remember { mutableStateOf(false) }
     var tabsInitialized by remember { mutableStateOf(false) }
-    // GPU-driven scroll hide state (translationY only — WebView height never changes)
     val maxHidePx = with(density) { 104.dp.toPx() }
     val scrollDeltaAccum = remember { FloatArray(1) }
     var rawBarHidePx by remember { mutableFloatStateOf(0f) }
@@ -254,12 +263,22 @@ fun TylosBrowserScreen(
     )
 
     var isImmersiveNavHidden by remember { mutableStateOf(false) }
-    LaunchedEffect(activeTab?.isStartPage) {
+    LaunchedEffect(activeTab?.isStartPage, activeTab?.key) {
         if (activeTab?.isStartPage != false) {
             isZenMode = false
         }
+        val notice = blockedRedirect
+        if (notice != null && (activeTab == null || activeTab.isStartPage || notice.tabKey != activeTab.key)) {
+            blockedRedirect = null
+        }
     }
-
+    LaunchedEffect(blockedRedirect) {
+        val currentNotice = blockedRedirect ?: return@LaunchedEffect
+        delay(7_000L)
+        if (blockedRedirect?.atMs == currentNotice.atMs) {
+            blockedRedirect = null
+        }
+    }
     LaunchedEffect(
         activeTab?.isStartPage,
         isEditingAddress,
@@ -735,7 +754,6 @@ fun TylosBrowserScreen(
         }
         tabsInitialized = true
     }
-    // Silent Chromium warmup on Start Page so the very first search launches immediately
     LaunchedEffect(tabsInitialized) {
         if (!tabsInitialized) return@LaunchedEffect
         if (webViews.isEmpty() && standbyWebView == null && tabs.all { it.isStartPage }) {
@@ -759,7 +777,6 @@ fun TylosBrowserScreen(
             }
         }
     }
-    // Apply live Force Dark Mode, JS, Text Zoom & Media Bridge changes to active WebViews without recreating them
     LaunchedEffect(
         appSettings.browserForceDarkWeb,
         isDarkUi,
@@ -782,17 +799,95 @@ fun TylosBrowserScreen(
             }
         }
     }
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
-                if (activeTabKey.isNotBlank()) {
-                    browserViewModel.captureTabThumbnail(activeTabKey, webViews[activeTabKey])
+    fun resumeIdleWebViewsAfterScreenOn() {
+        if (timersPausedForScreenOff) {
+            timersPausedForScreenOff = false
+            (webViews.values.firstOrNull() ?: standbyWebView)?.let { wv ->
+                runCatching { wv.resumeTimers() }
+            }
+        }
+        if (screenOffPausedKeys.isNotEmpty()) {
+            val pausedKeys = screenOffPausedKeys.toList()
+            screenOffPausedKeys.clear()
+            pausedKeys.forEach { key ->
+                webViews[key]?.let { wv -> runCatching { wv.onResume() } }
+            }
+        }
+        standbyWebView?.let { wv -> runCatching { wv.onResume() } }
+    }
+
+    DisposableEffect(lifecycleOwner, context) {
+        val screenReceiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                when (intent?.action) {
+                    Intent.ACTION_SCREEN_OFF -> {
+                        val mediaCtrl = browserViewModel.mediaController
+                        val isMediaSessionPlaying = mediaCtrl.isMediaSessionActiveOrPlaying()
+                        val isAudioOutputActive = runCatching {
+                            (context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager)?.isMusicActive == true
+                        }.getOrDefault(false)
+
+                        if (isMediaSessionPlaying || isAudioOutputActive) {
+                            // Never pause global WebView timers or the playing tab while audio/media is active.
+                            val playingTabKey = mediaCtrl.activeMediaTabKey()
+                            if (playingTabKey != null) {
+                                webViews.forEach { (k, wv) ->
+                                    if (k != playingTabKey && screenOffPausedKeys.add(k)) {
+                                        runCatching { wv.onPause() }
+                                    }
+                                }
+                                standbyWebView?.let { runCatching { it.onPause() } }
+                            }
+                        } else {
+                            webViews.forEach { (k, wv) ->
+                                if (screenOffPausedKeys.add(k)) {
+                                    runCatching { wv.onPause() }
+                                }
+                            }
+                            standbyWebView?.let { runCatching { it.onPause() } }
+                            val timerAnchor = webViews.values.firstOrNull() ?: standbyWebView
+                            if (timerAnchor != null) {
+                                runCatching { timerAnchor.pauseTimers() }
+                                timersPausedForScreenOff = true
+                            }
+                        }
+                    }
+                    Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
+                        resumeIdleWebViewsAfterScreenOn()
+                    }
                 }
-                syncTabsToDb(immediate = true)
+            }
+        }
+        val screenFilter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_USER_PRESENT)
+        }
+        runCatching {
+            ContextCompat.registerReceiver(
+                context,
+                screenReceiver,
+                screenFilter,
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+        }
+
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> resumeIdleWebViewsAfterScreenOn()
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
+                    if (activeTabKey.isNotBlank()) {
+                        browserViewModel.captureTabThumbnail(activeTabKey, webViews[activeTabKey])
+                    }
+                    syncTabsToDb(immediate = true)
+                }
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
+            runCatching { context.unregisterReceiver(screenReceiver) }
+            resumeIdleWebViewsAfterScreenOn()
             lifecycleOwner.lifecycle.removeObserver(observer)
             browserMainHandler.removeCallbacksAndMessages(null)
             syncTabsToDb(immediate = true)
@@ -814,9 +909,10 @@ fun TylosBrowserScreen(
             }
             webViews.clear()
             webViewLruOrder.clear()
+            screenOffPausedKeys.clear()
+            tabLoadedFlags.clear()
         }
     }
-    // Consume pendingBrowserUrl (Expired link refresh & external opens)
     LaunchedEffect(pendingUrl, tabsInitialized) {
         if (!tabsInitialized) return@LaunchedEffect
         val target = pendingUrl ?: return@LaunchedEffect
@@ -878,7 +974,6 @@ fun TylosBrowserScreen(
         }
     }
     Column(modifier = Modifier.fillMaxSize()) {
-        // Expired URL refresh banner
         if (refreshTargetId != null) {
             Surface(color = MaterialTheme.colorScheme.tertiaryContainer) {
                 Row(
@@ -895,14 +990,17 @@ fun TylosBrowserScreen(
                     )
                     TextButton(onClick = {
                         val currentUrl = activeTab?.url?.takeIf { !activeTab.isStartPage } ?: return@TextButton
-                        val cookie = runCatching { CookieManager.getInstance().getCookie(currentUrl) }.getOrNull()
+                        val originPage = activeTab.redirectOriginUrl ?: currentUrl
+                        val cookie = captureFrozenCookie(currentUrl, originPage)
                         val ua = webViews[activeTab.key]?.settings?.userAgentString
                         tylosViewModel.enqueueDownload(
                             rawUrl = currentUrl,
                             userAgent = ua,
-                            referer = activeTab.redirectOriginUrl ?: currentUrl,
-                            cookie = cookie
+                            referer = originPage,
+                            cookie = cookie,
+                            originPageUrl = originPage
                         )
+                        onNavigateToDownloads()
                     }) {
                         Text(stringResource(R.string.action_use_current_link))
                     }
@@ -919,8 +1017,6 @@ fun TylosBrowserScreen(
                 }
             }
         }
-
-        // Find in Page Bar
         AnimatedVisibility(
             visible = findState.isVisible && activeTab != null && !activeTab.isStartPage,
             enter = slideInVertically { -it } + fadeIn(),
@@ -945,7 +1041,6 @@ fun TylosBrowserScreen(
                 onClose = { closeFindInPage() }
             )
         }
-        // Main Viewport: Full-bleed WebView / Customizable Start Page + Floating Pills & Capsule
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1169,6 +1264,34 @@ fun TylosBrowserScreen(
                                                 return true
                                             }
                                             val isRedirect = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && request.isRedirect
+                                            val hasGesture = request.hasGesture()
+                                            val currentPageUrl = tabPageUrls[tabKey]
+                                            val allowedUntil = allowedRedirectUrls[target]
+                                            val userExplicitlyAllowed = allowedUntil != null && allowedUntil >= System.currentTimeMillis()
+                                            if (userExplicitlyAllowed) {
+                                                allowedRedirectUrls.remove(target)
+                                            } else if (request.isForMainFrame &&
+                                                browserViewModel.adBlockEngine.shouldBlockRedirectTrap(
+                                                    targetUrl = target,
+                                                    pageUrl = currentPageUrl,
+                                                    isUserGesture = hasGesture,
+                                                    isRedirect = isRedirect,
+                                                    isPageAlreadyLoaded = tabLoadedFlags[tabKey] == true
+                                                )
+                                            ) {
+                                                browserViewModel.recordBlockedTracker()
+                                                updateTab(tabKey) { it.copy(blockedCount = it.blockedCount + 1) }
+                                                browserMainHandler.post {
+                                                    if (activeTabKey == tabKey) {
+                                                        blockedRedirect = BlockedRedirectNotice(
+                                                            tabKey = tabKey,
+                                                            url = target,
+                                                            host = normalizeHost(target)
+                                                        )
+                                                    }
+                                                }
+                                                return true
+                                            }
                                             if (isRedirect) {
                                                 val existingOrigin = tabs.firstOrNull { it.key == tabKey }?.redirectOriginUrl
                                                     ?: tabs.firstOrNull { it.key == tabKey }?.url
@@ -1182,6 +1305,7 @@ fun TylosBrowserScreen(
                                         override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                                             super.onPageStarted(view, url, favicon)
                                             if (!url.isNullOrBlank()) {
+                                                tabLoadedFlags[tabKey] = false
                                                 val prevHost = tabPageHosts[tabKey]
                                                 val newHost = normalizeHost(url)
                                                 tabPageUrls[tabKey] = url
@@ -1250,11 +1374,11 @@ fun TylosBrowserScreen(
                                                 }
                                             }
                                         }
-
                                         override fun onPageFinished(view: WebView?, url: String?) {
                                             super.onPageFinished(view, url)
                                             val title = view?.title.orEmpty()
                                             if (!url.isNullOrBlank()) {
+                                                tabLoadedFlags[tabKey] = true
                                                 tabPageUrls[tabKey] = url
                                                 tabPageHosts[tabKey] = normalizeHost(url)
                                                 updateTab(tabKey) {
@@ -1368,7 +1492,19 @@ fun TylosBrowserScreen(
                                             ) {
                                                 browserViewModel.recordBlockedTracker()
                                                 updateTab(tabKey) { it.copy(blockedCount = it.blockedCount + 1) }
-                                                tylosViewModel.showBanner(popupBlockedMsg)
+                                                if (!hitUrl.isNullOrBlank() &&
+                                                    (hitUrl.startsWith("http://", true) || hitUrl.startsWith("https://", true))
+                                                ) {
+                                                    if (activeTabKey == tabKey) {
+                                                        blockedRedirect = BlockedRedirectNotice(
+                                                            tabKey = tabKey,
+                                                            url = hitUrl,
+                                                            host = normalizeHost(hitUrl)
+                                                        )
+                                                    }
+                                                } else {
+                                                    tylosViewModel.showBanner(popupBlockedMsg)
+                                                }
                                                 return false
                                             }
                                             if (!hitUrl.isNullOrBlank() &&
@@ -1395,7 +1531,17 @@ fun TylosBrowserScreen(
                                                             ) {
                                                                 browserViewModel.recordBlockedTracker()
                                                                 updateTab(tabKey) { it.copy(blockedCount = it.blockedCount + 1) }
-                                                                tylosViewModel.showBanner(popupBlockedMsg)
+                                                                if ((popupUrl.startsWith("http://", true) || popupUrl.startsWith("https://", true)) &&
+                                                                    activeTabKey == tabKey
+                                                                ) {
+                                                                    blockedRedirect = BlockedRedirectNotice(
+                                                                        tabKey = tabKey,
+                                                                        url = popupUrl,
+                                                                        host = normalizeHost(popupUrl)
+                                                                    )
+                                                                } else {
+                                                                    tylosViewModel.showBanner(popupBlockedMsg)
+                                                                }
                                                             } else {
                                                                 openNewTab(popupUrl)
                                                                 tylosViewModel.showBanner(popupOpenedMsg)
@@ -1414,8 +1560,6 @@ fun TylosBrowserScreen(
                                             return true
                                         }
                                     }
-
-                                    // Preserved Download Capture Contract (SmartAutoRenamer + AddDownloadDialog + Refresh Mode)
                                     setDownloadListener { dlUrl, userAgent, contentDisposition, mimetype, _ ->
                                         val tabSnapshot = tabs.firstOrNull { it.key == tabKey }
                                         val refererUrl = tabSnapshot?.redirectOriginUrl ?: tabSnapshot?.url
@@ -1433,7 +1577,8 @@ fun TylosBrowserScreen(
                                                     ?.let { SmartAutoRenamer.repairName(it, dlUrl, mimetype) }
                                                     .orEmpty()
                                         }
-                                        val cookie = runCatching { CookieManager.getInstance().getCookie(dlUrl) }.getOrNull()
+                                        val originPageUrl = tabSnapshot?.url?.takeIf { !tabSnapshot.isStartPage } ?: refererUrl
+                                        val cookie = captureFrozenCookie(dlUrl, originPageUrl)
                                         val (originHost, _) = CapabilityProber.parseHostAndPath(refererUrl ?: dlUrl)
 
                                         if (refreshTargetId != null) {
@@ -1443,8 +1588,10 @@ fun TylosBrowserScreen(
                                                 userAgent = userAgent,
                                                 referer = refererUrl,
                                                 originHost = originHost,
-                                                cookie = cookie
+                                                cookie = cookie,
+                                                originPageUrl = originPageUrl
                                             )
+                                            onNavigateToDownloads()
                                         } else {
                                             intercepted = InterceptedDownload(
                                                 url = dlUrl,
@@ -1453,7 +1600,8 @@ fun TylosBrowserScreen(
                                                 referer = refererUrl,
                                                 originHost = originHost,
                                                 cookie = cookie,
-                                                isPrivate = false
+                                                isPrivate = false,
+                                                originPageUrl = originPageUrl
                                             )
                                         }
                                     }
@@ -1478,11 +1626,13 @@ fun TylosBrowserScreen(
                     }
                 }
             }
-            // Unified Floating Capsule Stack (Docked Live Transfer + Pulsing MediaGrabber + Capsule Omnibox)
             val barAlignment = if (barPosition == BrowserBarPosition.BOTTOM) {
                 Alignment.BottomCenter
             } else {
                 Alignment.TopCenter
+            }
+            val activeBlockedRedirect = blockedRedirect?.takeIf {
+                activeTab != null && !activeTab.isStartPage && it.tabKey == activeTab.key
             }
             val showWebDockedStrip = activeTab != null &&
                     !activeTab.isStartPage &&
@@ -1490,6 +1640,78 @@ fun TylosBrowserScreen(
                     (activeTabMedia.isNotEmpty() || hasActiveDownloads || showScrollToTopChip)
 
             val dockedStatusStrip: @Composable () -> Unit = {
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = activeBlockedRedirect != null && !isEditingAddress,
+                    enter = fadeIn() + slideInVertically { if (barPosition == BrowserBarPosition.BOTTOM) it / 2 else -it / 2 },
+                    exit = fadeOut() + slideOutVertically { if (barPosition == BrowserBarPosition.BOTTOM) it / 2 else -it / 2 }
+                ) {
+                    activeBlockedRedirect?.let { notice ->
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+                            shadowElevation = 0.dp,
+                            tonalElevation = 0.dp,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 4.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                ShieldVectorIcon(
+                                    active = true,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = buildString {
+                                        append(stringResource(R.string.browser_redirect_blocked))
+                                        if (notice.host.isNotBlank()) {
+                                            append(" · ")
+                                            append(LatinText.host(notice.host))
+                                        }
+                                    },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(
+                                    onClick = {
+                                        allowedRedirectUrls[notice.url] = System.currentTimeMillis() + 10_000L
+                                        blockedRedirect = null
+                                        navigateTo(notice.url)
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                    modifier = Modifier.height(30.dp)
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.browser_redirect_open),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { blockedRedirect = null },
+                                    modifier = Modifier.size(28.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = stringResource(R.string.common_close),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
                 androidx.compose.animation.AnimatedVisibility(
                     visible = showWebDockedStrip,
                     enter = fadeIn() + slideInVertically { if (barPosition == BrowserBarPosition.BOTTOM) it / 2 else -it / 2 },
@@ -1761,8 +1983,6 @@ fun TylosBrowserScreen(
                     }
                 }
             }
-
-            // Draggable Zen Mode Bubble (when address bar & bottom nav are collapsed)
             if (isZenMode && !isEditingAddress && activeTab != null && !activeTab.isStartPage && customFullscreenView == null) {
                 DraggableZenBubble(
                     viewportSize = viewportSize,
@@ -1796,7 +2016,6 @@ fun TylosBrowserScreen(
                     }
                 )
             }
-            // Focus Search Overlay
             androidx.compose.animation.AnimatedVisibility(
                 visible = isEditingAddress,
                 enter = fadeIn(animationSpec = tween(140)),
@@ -1842,7 +2061,6 @@ fun TylosBrowserScreen(
             }
         }
     }
-    // 1. Visual 2-Column Tab Grid Sheet
     if (showTabSwitcher) {
         VisualTabGridSheet(
             tabs = tabs,
@@ -1875,7 +2093,6 @@ fun TylosBrowserScreen(
             }
         )
     }
-    // 2. Site Shield Sheet
     if (showShieldSheet) {
         SiteShieldSheet(
             host = activeHost,
@@ -1904,7 +2121,6 @@ fun TylosBrowserScreen(
             totalBlockedCount = totalBlockedTrackers
         )
     }
-    // 3. Start Page Customize Sheet
     if (showCustomizeSheet) {
         StartPageCustomizeSheet(
             settings = appSettings,
@@ -1929,7 +2145,6 @@ fun TylosBrowserScreen(
             onToggleLiveTransfers = { browserViewModel.setStartShowLiveTransfers(it) }
         )
     }
-    // 4. Full Browser Settings Sheet
     if (showBrowserSettingsSheet) {
         BrowserSettingsSheet(
             settings = appSettings,
@@ -1961,7 +2176,6 @@ fun TylosBrowserScreen(
             }
         )
     }
-    // 5. Smart Media Grabber Sheet
     if (showMediaGrabberSheet && activeTab != null) {
         MediaGrabberSheet(
             mediaItems = activeTabMedia,
@@ -1988,34 +2202,45 @@ fun TylosBrowserScreen(
             },
             onDownloadMedia = { media ->
                 browserViewModel.registerPendingArtwork(activeTab.key, media)
-                val (originHost, _) = CapabilityProber.parseHostAndPath(media.referer ?: media.url)
+                val originPageUrl = media.pageUrl?.takeIf { it.isNotBlank() }
+                    ?: activeTab.url.takeIf { !activeTab.isStartPage }
+                val frozenCookie = media.cookie?.takeIf { it.isNotBlank() }
+                    ?: captureFrozenCookie(media.url, originPageUrl)
+                val effectiveReferer = media.referer?.takeIf { it.isNotBlank() } ?: originPageUrl
+                val effectiveUa = media.userAgent?.takeIf { it.isNotBlank() }
+                    ?: webViews[activeTab.key]?.settings?.userAgentString
+                val (originHost, _) = CapabilityProber.parseHostAndPath(effectiveReferer ?: media.url)
                 if (refreshTargetId != null) {
                     tylosViewModel.enqueueDownload(
                         rawUrl = media.url,
                         customFileName = media.title,
-                        userAgent = media.userAgent,
-                        referer = media.referer,
+                        userAgent = effectiveUa,
+                        referer = effectiveReferer,
                         originHost = originHost,
-                        cookie = media.cookie
+                        cookie = frozenCookie,
+                        originPageUrl = originPageUrl
                     )
+                    onNavigateToDownloads()
                 } else {
                     intercepted = InterceptedDownload(
                         url = media.url,
                         fileName = media.title,
-                        userAgent = media.userAgent,
-                        referer = media.referer,
+                        userAgent = effectiveUa,
+                        referer = effectiveReferer,
                         originHost = originHost,
-                        cookie = media.cookie,
-                        isPrivate = false
+                        cookie = frozenCookie,
+                        isPrivate = false,
+                        originPageUrl = originPageUrl
                     )
                 }
             },
             onCopiedLink = { tylosViewModel.showBanner(linkCopiedMsg) },
-            onDismiss = { showMediaGrabberSheet = false }
+            onDismiss = { showMediaGrabberSheet = false },
+            onSelectVariant = { itemId, variantUrl ->
+                browserViewModel.selectMediaVariant(activeTab.key, itemId, variantUrl)
+            }
         )
     }
-
-    // 6. Speed Dial Add / Edit Dialog
     if (showAddSpeedDialDialog || editingSpeedDialItem != null) {
         SpeedDialEditDialog(
             editingItem = editingSpeedDialItem,
@@ -2050,6 +2275,7 @@ fun TylosBrowserScreen(
             initialOriginHost = dl.originHost,
             initialCookie = dl.cookie,
             initialIsPrivate = dl.isPrivate,
+            initialOriginPageUrl = dl.originPageUrl,
             viewModel = tylosViewModel,
             onOpenMagnet = onOpenMagnet,
             onDismiss = { intercepted = null }
@@ -2066,20 +2292,33 @@ fun TylosBrowserScreen(
             val tab = activeTab
             val ua = tab?.let { webViews[it.key]?.settings?.userAgentString }
             val referer = tab?.url?.takeIf { !tab.isStartPage }
-            val cookie = runCatching { CookieManager.getInstance().getCookie(rawUrl) }.getOrNull()
+            val cookie = captureFrozenCookie(rawUrl, referer)
             val (originHost, _) = CapabilityProber.parseHostAndPath(referer ?: rawUrl)
             val inferred = tylosViewModel.inferInitialFileName(rawUrl)
-            intercepted = InterceptedDownload(
-                url = rawUrl,
-                fileName = inferred,
-                userAgent = ua,
-                referer = referer,
-                originHost = originHost,
-                cookie = cookie,
-                isPrivate = false
-            )
+            if (refreshTargetId != null) {
+                tylosViewModel.enqueueDownload(
+                    rawUrl = rawUrl,
+                    customFileName = inferred,
+                    userAgent = ua,
+                    referer = referer,
+                    originHost = originHost,
+                    cookie = cookie,
+                    originPageUrl = referer
+                )
+                onNavigateToDownloads()
+            } else {
+                intercepted = InterceptedDownload(
+                    url = rawUrl,
+                    fileName = inferred,
+                    userAgent = ua,
+                    referer = referer,
+                    originHost = originHost,
+                    cookie = cookie,
+                    isPrivate = false,
+                    originPageUrl = referer
+                )
+            }
         }
-
         SmartContextSheet(
             target = target,
             onDownloadTurbo = { handoffDirectDownload(it) },
@@ -2105,36 +2344,90 @@ fun TylosBrowserScreen(
             onDismiss = { longPressTarget = null }
         )
     }
-    // 7c. Page Link Harvester -> BulkAddDialog
     harvestedLinks?.let { links ->
         val allDownloadsSnapshot by tylosViewModel.allDownloads.collectAsState()
+        val harvestedSizes by browserViewModel.harvestedSizes.collectAsState()
+        val isProbingHarvested by browserViewModel.isProbingHarvested.collectAsState()
         val existingDownloadUrls = remember(allDownloadsSnapshot) {
             allDownloadsSnapshot.mapTo(HashSet()) { it.url.trim().substringBefore('#') }
+        }
+        LaunchedEffect(links) {
+            val tab = activeTab
+            browserViewModel.probeHarvestedLinks(
+                links = links,
+                referer = tab?.url?.takeIf { !tab.isStartPage },
+                userAgent = tab?.let { webViews[it.key]?.settings?.userAgentString }
+            )
         }
         PageLinkHarvesterSheet(
             links = links,
             existingDownloadUrls = existingDownloadUrls,
+            probedSizes = harvestedSizes,
+            isProbingSizes = isProbingHarvested,
             onSendToBulkDownload = { selectedUrls ->
-            val magnets = selectedUrls.filter { MagnetUriParser.isMagnetUri(it) }
+                browserViewModel.clearHarvestedProbes()
+                val tab = activeTab
+                val originPage = tab?.url?.takeIf { !tab.isStartPage }
+                val ua = tab?.let { webViews[it.key]?.settings?.userAgentString }
+                val magnets = selectedUrls.filter { MagnetUriParser.isMagnetUri(it) }
                 val httpUrls = selectedUrls.filterNot { MagnetUriParser.isMagnetUri(it) }
                 if (httpUrls.isNotEmpty()) {
-                    harvestedBulkText = httpUrls.joinToString("\n")
+                    if (refreshTargetId != null && httpUrls.size == 1) {
+                        val freshUrl = httpUrls.first()
+                        val frozenCookie = captureFrozenCookie(freshUrl, originPage)
+                        val (originHost, _) = CapabilityProber.parseHostAndPath(originPage ?: freshUrl)
+                        tylosViewModel.enqueueDownload(
+                            rawUrl = freshUrl,
+                            userAgent = ua,
+                            referer = originPage,
+                            originHost = originHost,
+                            cookie = frozenCookie,
+                            originPageUrl = originPage
+                        )
+                        onNavigateToDownloads()
+                    } else {
+                        val cookiesMap = buildMap<String, String> {
+                            httpUrls.forEach { linkUrl ->
+                                captureFrozenCookie(linkUrl, originPage)?.let { c ->
+                                    put(linkUrl, c)
+                                    put(linkUrl.trim().substringBefore('#'), c)
+                                }
+                            }
+                        }
+                        harvestedSessionSnapshot = BrowserSessionSnapshot(
+                            originPageUrl = originPage,
+                            referer = originPage,
+                            userAgent = ua,
+                            cookiesByUrl = cookiesMap
+                        )
+                        harvestedBulkText = httpUrls.joinToString("\n")
+                    }
                 } else if (magnets.isNotEmpty()) {
                     onOpenMagnet(magnets.first())
                 }
             },
-            onDismiss = { harvestedLinks = null }
+            onDismiss = {
+                browserViewModel.clearHarvestedProbes()
+                harvestedLinks = null
+            }
         )
     }
 
     harvestedBulkText?.let { bulk ->
+        val snap = harvestedSessionSnapshot
         BulkAddDialog(
             initialText = bulk,
             viewModel = tylosViewModel,
-            onDismiss = { harvestedBulkText = null }
+            initialOriginPageUrl = snap?.originPageUrl,
+            initialReferer = snap?.referer,
+            initialUserAgent = snap?.userAgent,
+            initialCookiesByUrl = snap?.cookiesByUrl.orEmpty(),
+            onDismiss = {
+                harvestedBulkText = null
+                harvestedSessionSnapshot = null
+            }
         )
     }
-
     // 7d. True HTML5 Fullscreen Video Overlay
     customFullscreenView?.let { fsView ->
         Box(
@@ -2706,6 +2999,26 @@ private fun FloatingCapsuleOmnibox(
                             onDismissRequest = { onOverflowToggle(false) }
                         ) {
                             if (!isStartPage) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            stringResource(
+                                                if (activeTab.isLoading) R.string.browser_stop
+                                                else R.string.browser_reload
+                                            )
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = if (activeTab.isLoading) Icons.Default.Close else Icons.Default.Refresh,
+                                            contentDescription = null
+                                        )
+                                    },
+                                    onClick = {
+                                        onOverflowToggle(false)
+                                        onReloadOrStop()
+                                    }
+                                )
                                 DropdownMenuItem(
                                     text = { Text(stringResource(R.string.browser_forward)) },
                                     leadingIcon = { Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null) },

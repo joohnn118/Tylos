@@ -172,6 +172,13 @@ object CachingDns : Dns {
         return resolved
     }
 
+    fun evict(hostname: String) {
+        val key = hostname.trim().lowercase(Locale.US)
+        if (key.isNotEmpty()) {
+            cache.remove(key)
+        }
+    }
+
     fun clear() {
         cache.clear()
     }
@@ -369,7 +376,8 @@ object NetworkModule {
 data class ConnectivitySnapshot(
     val isConnected: Boolean,
     val type: NetworkType,
-    val isMetered: Boolean = false
+    val isMetered: Boolean = false,
+    val isVpnActive: Boolean = false
 ) {
     val isWifi: Boolean get() = type == NetworkType.WIFI
 }
@@ -389,8 +397,9 @@ class ConnectivityObserver @Inject constructor(
             val connected = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
             if (!connected) return ConnectivitySnapshot(false, NetworkType.NONE, false)
 
+            val vpnActive = caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
             var effectiveCaps = caps
-            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) && !hasPhysicalTransport(caps)) {
+            if (vpnActive && !hasPhysicalTransport(caps)) {
                 @Suppress("DEPRECATION")
                 val underlyingCaps = cm.allNetworks
                     .asSequence()
@@ -409,7 +418,7 @@ class ConnectivityObserver @Inject constructor(
 
             val type = resolvePhysicalType(effectiveCaps)
             val metered = !effectiveCaps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
-            return ConnectivitySnapshot(true, type, metered)
+            return ConnectivitySnapshot(true, type, metered, vpnActive)
         } else {
             @Suppress("DEPRECATION")
             val info = cm.activeNetworkInfo ?: return ConnectivitySnapshot(false, NetworkType.NONE, false)
@@ -451,17 +460,27 @@ class ConnectivityObserver @Inject constructor(
             close()
             return@callbackFlow
         }
+        var lastVpnActive = current().isVpnActive
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
                 CachingDns.clear()
-                trySend(current())
+                val snap = current()
+                lastVpnActive = snap.isVpnActive
+                trySend(snap)
             }
             override fun onLost(network: Network) {
                 CachingDns.clear()
-                trySend(current())
+                val snap = current()
+                lastVpnActive = snap.isVpnActive
+                trySend(snap)
             }
             override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
-                trySend(current())
+                val snap = current()
+                if (snap.isVpnActive != lastVpnActive) {
+                    lastVpnActive = snap.isVpnActive
+                    CachingDns.clear()
+                }
+                trySend(snap)
             }
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
@@ -514,24 +533,75 @@ class CapabilityProber @Inject constructor(
     private val activeCalls: ActiveTransferRegistry
 ) {
     private enum class ProbeMethod { RANGE_GET, HEAD, PLAIN_GET }
-
     suspend fun probe(
         url: String,
         allowInsecureHttp: Boolean,
         extraHeaders: Map<String, String> = emptyMap(),
-        downloadId: Long? = null
+        downloadId: Long? = null,
+        clientOverride: OkHttpClient? = null
     ): AppResult<ProbeMetadata> {
-        val rangeGet = executeProbe(url, ProbeMethod.RANGE_GET, allowInsecureHttp, extraHeaders, downloadId)
+        val rangeGet = executeProbe(url, ProbeMethod.RANGE_GET, allowInsecureHttp, extraHeaders, downloadId, clientOverride)
         if (rangeGet is AppResult.Success) return rangeGet
         if (rangeGet is AppResult.Failure && shouldStopFallback(rangeGet.error, ProbeMethod.RANGE_GET)) return rangeGet
 
-        val headResult = executeProbe(url, ProbeMethod.HEAD, allowInsecureHttp, extraHeaders, downloadId)
+        val headResult = executeProbe(url, ProbeMethod.HEAD, allowInsecureHttp, extraHeaders, downloadId, clientOverride)
         if (headResult is AppResult.Success) return headResult
         if (headResult is AppResult.Failure && shouldStopFallback(headResult.error, ProbeMethod.HEAD)) return headResult
 
-        return executeProbe(url, ProbeMethod.PLAIN_GET, allowInsecureHttp, extraHeaders, downloadId)
+        return executeProbe(url, ProbeMethod.PLAIN_GET, allowInsecureHttp, extraHeaders, downloadId, clientOverride)
     }
+    fun probeHeadLightweight(
+        url: String,
+        allowInsecureHttp: Boolean,
+        extraHeaders: Map<String, String> = emptyMap(),
+        clientOverride: OkHttpClient? = null
+    ): Long? {
+        val fastClient = (clientOverride ?: client).newBuilder()
+            .connectTimeout(3, TimeUnit.SECONDS)
+            .readTimeout(3, TimeUnit.SECONDS)
+            .callTimeout(3, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(false)
+            .build()
 
+        val headReq = Request.Builder()
+            .url(url)
+            .head()
+            .header("Accept-Encoding", "identity")
+            .tag(AllowHttpTag::class.java, AllowHttpTag(allowInsecureHttp))
+            .apply { extraHeaders.forEach { (k, v) -> header(k, v) } }
+            .build()
+
+        val fromHead = runCatching {
+            fastClient.newCall(headReq).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                parseTotalBytes(resp.header("Content-Length"), resp.header("Content-Range"), resp.code)
+                    ?.takeIf { it > 0L }
+            }
+        }.getOrNull()
+        if (fromHead != null) return fromHead
+
+        val rangeReq = Request.Builder()
+            .url(url)
+            .get()
+            .header("Accept-Encoding", "identity")
+            .header("Range", "bytes=0-0")
+            .tag(AllowHttpTag::class.java, AllowHttpTag(allowInsecureHttp))
+            .apply { extraHeaders.forEach { (k, v) -> header(k, v) } }
+            .build()
+
+        val rangeCall = fastClient.newCall(rangeReq)
+        return runCatching {
+            rangeCall.execute().use { resp ->
+                if (!resp.isSuccessful && resp.code != 206) return@use null
+                val total = parseTotalBytes(resp.header("Content-Length"), resp.header("Content-Range"), resp.code)
+                    ?.takeIf { it > 0L }
+                if (resp.code != 206) {
+                    runCatching { rangeCall.cancel() }
+                }
+                total
+            }
+        }.getOrNull()
+    }
     private fun shouldStopFallback(error: AppError, method: ProbeMethod): Boolean {
         if (error.errorClass == ErrorClass.POLICY ||
             error.code == "probe_aborted" ||
@@ -552,7 +622,8 @@ class CapabilityProber @Inject constructor(
         method: ProbeMethod,
         allowInsecureHttp: Boolean,
         extraHeaders: Map<String, String>,
-        downloadId: Long?
+        downloadId: Long?,
+        clientOverride: OkHttpClient? = null
     ): AppResult<ProbeMetadata> {
         val builder = Request.Builder()
             .url(url)
@@ -566,7 +637,7 @@ class CapabilityProber @Inject constructor(
             ProbeMethod.PLAIN_GET -> builder.get()
         }
 
-        val call = client.newCall(builder.build())
+        val call = (clientOverride ?: client).newCall(builder.build())
         if (downloadId != null) {
             activeCalls.register(downloadId, call)
         }

@@ -33,15 +33,32 @@ interface DownloadDao {
 
     @Query("SELECT COUNT(*) FROM download WHERE status = 'ACTIVE'")
     fun observeActiveCount(): Flow<Int>
-
     @Query("SELECT COALESCE(SUM(downloadedBytes), 0) FROM download WHERE status = 'COMPLETED'")
     fun observeTotalCompletedBytes(): Flow<Long>
+
+    @Query("""
+        SELECT COALESCE(SUM(downloadedBytes), 0) FROM download
+         WHERE status = 'COMPLETED' AND COALESCE(finishedAt, createdAt) >= :sinceMs
+    """)
+    fun observeTotalCompletedBytesSince(sinceMs: Long): Flow<Long>
 
     @Query("SELECT COUNT(*) FROM download WHERE status = 'COMPLETED'")
     fun observeCompletedCount(): Flow<Int>
 
+    @Query("""
+        SELECT COUNT(*) FROM download
+         WHERE status = 'COMPLETED' AND COALESCE(finishedAt, createdAt) >= :sinceMs
+    """)
+    fun observeCompletedCountSince(sinceMs: Long): Flow<Int>
+
     @Query("SELECT COUNT(*) FROM download WHERE status = 'FAILED'")
     fun observeFailedCount(): Flow<Int>
+
+    @Query("""
+        SELECT COUNT(*) FROM download
+         WHERE status = 'FAILED' AND COALESCE(finishedAt, createdAt) >= :sinceMs
+    """)
+    fun observeFailedCountSince(sinceMs: Long): Flow<Int>
 
     @Query("SELECT * FROM download WHERE normalizedKey = :key AND status != 'CANCELLED' LIMIT 1")
     suspend fun findByNormalizedKey(key: String): DownloadEntity?
@@ -76,14 +93,15 @@ interface DownloadDao {
 
     @Query("""
         UPDATE download
-           SET status = 'PAUSED', pauseReason = 'USER', requestedAction = 'NONE'
+           SET status = 'PAUSED', pauseReason = 'USER', requestedAction = 'NONE',
+               manualOverride = 0
          WHERE id = :id AND status = 'QUEUED'
     """)
     suspend fun pauseQueuedImmediately(id: Long): Int
 
     @Query("""
         UPDATE download
-           SET requestedAction = 'PAUSE', pauseReason = 'USER'
+           SET requestedAction = 'PAUSE', pauseReason = 'USER', manualOverride = 0
          WHERE id = :id AND status IN ('ACTIVE','VERIFYING','PUBLISHING')
     """)
     suspend fun requestPauseActive(id: Long): Int
@@ -92,39 +110,56 @@ interface DownloadDao {
         UPDATE download
            SET status = 'QUEUED', pauseReason = 'NONE', nextRetryAt = NULL, scheduledAt = NULL,
                errorCode = NULL, errorClass = NULL, requestedAction = 'RESUME',
+               manualOverride = :manualOverride,
                ownerToken = NULL, ownerHeartbeatAt = NULL, executionHost = 'NONE'
          WHERE id = :id AND status IN ('PAUSED','QUEUED','FAILED')
     """)
-    suspend fun prepareForResume(id: Long): Int
+    suspend fun prepareForResume(id: Long, manualOverride: Boolean = true): Int
 
     @Query("""
         UPDATE download
            SET status = 'CANCELLED', pauseReason = 'NONE', nextRetryAt = NULL, scheduledAt = NULL,
-               requestedAction = 'NONE', ownerToken = NULL, ownerHeartbeatAt = NULL,
-               executionHost = 'NONE'
+               requestedAction = 'NONE', manualOverride = 0,
+               ownerToken = NULL, ownerHeartbeatAt = NULL, executionHost = 'NONE'
          WHERE id = :id AND status IN ('QUEUED','PAUSED','FAILED')
     """)
     suspend fun cancelIdleImmediately(id: Long): Int
 
     @Query("""
         UPDATE download
-           SET requestedAction = 'CANCEL'
+           SET requestedAction = 'CANCEL', manualOverride = 0
          WHERE id = :id AND status IN ('ACTIVE','VERIFYING','PUBLISHING')
     """)
     suspend fun requestCancelActive(id: Long): Int
 
-    @Query("UPDATE download SET requestedAction = 'RETRY' WHERE id = :id AND status = 'FAILED'")
-    suspend fun requestRetry(id: Long): Int
-
-    @Query("UPDATE download SET requestedAction = 'REVALIDATE' WHERE id = :id AND status IN ('FAILED','PAUSED','QUEUED')")
-    suspend fun requestRevalidate(id: Long): Int
+    @Query("""
+        UPDATE download
+           SET requestedAction = 'RETRY', manualOverride = :manualOverride,
+               nextRetryAt = NULL, scheduledAt = NULL
+         WHERE id = :id AND status = 'FAILED'
+    """)
+    suspend fun requestRetry(id: Long, manualOverride: Boolean = true): Int
 
     @Query("""
         UPDATE download
-           SET requestedAction = 'RESTART', nextRetryAt = NULL, scheduledAt = NULL
+           SET requestedAction = 'REVALIDATE', manualOverride = :manualOverride
+         WHERE id = :id AND status IN ('FAILED','PAUSED','QUEUED')
+    """)
+    suspend fun requestRevalidate(id: Long, manualOverride: Boolean = true): Int
+
+    @Query("""
+        UPDATE download
+           SET requestedAction = 'RESTART', manualOverride = :manualOverride,
+               nextRetryAt = NULL, scheduledAt = NULL
          WHERE id = :id AND status IN ('FAILED','CANCELLED','PAUSED','QUEUED','COMPLETED')
     """)
-    suspend fun requestRestart(id: Long): Int
+    suspend fun requestRestart(id: Long, manualOverride: Boolean = true): Int
+
+    @Query("UPDATE download SET manualOverride = 0 WHERE id = :id")
+    suspend fun clearManualOverride(id: Long): Int
+
+    @Query("SELECT COALESCE(MAX(queueOrder), 0) FROM download")
+    suspend fun maxQueueOrder(): Long
 
     @Query("UPDATE download SET requestedAction = 'NONE' WHERE id = :id AND requestedAction = :handled")
     suspend fun clearHandledAction(id: Long, handled: RequestedAction): Int
@@ -194,17 +229,23 @@ interface DownloadDao {
          WHERE id = :id AND status IN ('QUEUED', 'PAUSED', 'FAILED')
     """)
     suspend fun updateSourceUrlIfEditable(id: Long, url: String, host: String, path: String): Int
-
     @Query("""
         UPDATE download
            SET url = :newUrl, finalUrl = NULL, host = :newHost, path = :newPath,
+               originPageUrl = COALESCE(:originPageUrl, originPageUrl),
                status = 'QUEUED', requestedAction = 'START', pauseReason = 'NONE',
+               manualOverride = 1, retryCount = 0,
                errorCode = NULL, errorClass = NULL, nextRetryAt = NULL, scheduledAt = NULL,
                ownerToken = NULL, ownerHeartbeatAt = NULL, executionHost = 'NONE'
          WHERE id = :id
     """)
-    suspend fun refreshExpiredUrl(id: Long, newUrl: String, newHost: String, newPath: String): Int
-
+    suspend fun refreshExpiredUrl(
+        id: Long,
+        newUrl: String,
+        newHost: String,
+        newPath: String,
+        originPageUrl: String? = null
+    ): Int
     @Query("""
         UPDATE download
            SET ownerToken = :token, ownerHeartbeatAt = :now, executionHost = :host
@@ -282,11 +323,11 @@ interface DownloadDao {
         reason: PauseReason,
         expectedToken: String?
     ): Int
-
     @Query("""
         UPDATE download
            SET status = :to, errorCode = :code, errorClass = :errorClass,
                finishedAt = :finishedAt, retryCount = :retryCount, nextRetryAt = :nextRetryAt,
+               manualOverride = CASE WHEN :to IN ('FAILED','CANCELLED') THEN 0 ELSE manualOverride END,
                ownerToken = NULL, ownerHeartbeatAt = NULL, executionHost = 'NONE'
          WHERE id = :id AND status NOT IN ('COMPLETED','FAILED','CANCELLED')
     """)
@@ -304,20 +345,29 @@ interface DownloadDao {
         UPDATE download
            SET status = 'COMPLETED', finishedAt = :finishedAt, actualSha256 = :actualSha256,
                errorCode = NULL, errorClass = NULL, nextRetryAt = NULL, requestedAction = 'NONE',
+               manualOverride = 0,
                ownerToken = NULL, ownerHeartbeatAt = NULL, executionHost = 'NONE'
          WHERE id = :id AND status NOT IN ('COMPLETED','FAILED','CANCELLED')
     """)
     suspend fun casToCompleted(id: Long, finishedAt: Long, actualSha256: String?): Int
-
     @Query("UPDATE download SET downloadedBytes = :bytes WHERE id = :id AND ownerToken = :token")
     suspend fun updateProgress(id: Long, bytes: Long, token: String): Int
 
+    @Query("UPDATE download SET activeDurationMs = activeDurationMs + :deltaMs WHERE id = :id")
+    suspend fun addActiveDuration(id: Long, deltaMs: Long): Int
     @Query("""
         UPDATE download SET finalizationState = :state, publishTargetUri = :targetUri,
                publishTempName = :tempName
          WHERE id = :id
     """)
     suspend fun updateFinalization(id: Long, state: FinalizationState, targetUri: String?, tempName: String?): Int
+
+    @Query("""
+        UPDATE download
+           SET totalBytes = :totalBytes
+         WHERE id = :id AND totalBytes IS NULL
+    """)
+    suspend fun applyLightweightHeadProbe(id: Long, totalBytes: Long): Int
 
     @Query("""
         UPDATE download
@@ -350,12 +400,11 @@ interface DownloadDao {
                eTag = NULL, lastModified = NULL, supportsRange = 0,
                validatorType = 'NONE', finalUrl = NULL, actualSha256 = NULL,
                errorCode = NULL, errorClass = NULL, nextRetryAt = NULL, scheduledAt = NULL,
-               retryCount = 0, finishedAt = NULL, finalizationState = 'NONE',
-               publishTargetUri = NULL, publishTempName = NULL
+               retryCount = 0, finishedAt = NULL, activeDurationMs = 0,
+               finalizationState = 'NONE', publishTargetUri = NULL, publishTempName = NULL
          WHERE id = :id
     """)
     suspend fun resetForRestart(id: Long): Int
-
     @Query("""
         UPDATE download
            SET totalBytes = NULL, normalizedKey = NULL, eTag = NULL, lastModified = NULL,
@@ -374,10 +423,43 @@ interface DownloadDao {
               OR (status IN ('CANCELLED','COMPLETED') AND requestedAction = 'RESTART')
                )
            AND (scheduledAt IS NULL OR scheduledAt <= :now)
-         ORDER BY queueOrder ASC, createdAt ASC
+         ORDER BY manualOverride DESC, queueOrder ASC, createdAt ASC
          LIMIT :limit
     """)
     suspend fun nextDispatchable(now: Long, limit: Int): List<DownloadEntity>
+
+    @Query("""
+        SELECT * FROM download
+         WHERE manualOverride = 1
+           AND (
+                 (status = 'QUEUED' AND (nextRetryAt IS NULL OR nextRetryAt <= :now))
+              OR (status = 'PAUSED' AND requestedAction IN ('RESUME','START','REVALIDATE','RESTART'))
+              OR (status = 'FAILED' AND requestedAction IN ('RETRY','REVALIDATE','RESTART'))
+              OR (status IN ('CANCELLED','COMPLETED') AND requestedAction = 'RESTART')
+               )
+           AND (scheduledAt IS NULL OR scheduledAt <= :now)
+         ORDER BY queueOrder ASC, createdAt ASC
+         LIMIT :limit
+    """)
+    suspend fun nextManualOverrideDispatchable(now: Long, limit: Int): List<DownloadEntity>
+
+    @Query("""
+        SELECT COUNT(*) FROM download
+         WHERE manualOverride = 1
+           AND (
+                 status = 'ACTIVE'
+              OR (
+                  (
+                      (status = 'QUEUED' AND (nextRetryAt IS NULL OR nextRetryAt <= :now))
+                   OR (status = 'PAUSED' AND requestedAction IN ('RESUME','START','REVALIDATE','RESTART'))
+                   OR (status = 'FAILED' AND requestedAction IN ('RETRY','REVALIDATE','RESTART'))
+                   OR (status IN ('CANCELLED','COMPLETED') AND requestedAction = 'RESTART')
+                  )
+                  AND (scheduledAt IS NULL OR scheduledAt <= :now)
+              )
+           )
+    """)
+    suspend fun manualOverrideRunnableCount(now: Long): Int
 
     @Query("""
         SELECT * FROM download
@@ -492,20 +574,31 @@ interface DownloadDao {
 
     @Query("""
         UPDATE download
-           SET status = 'PAUSED', pauseReason = :reason, requestedAction = 'NONE'
+           SET status = 'PAUSED', pauseReason = :reason, requestedAction = 'NONE',
+               manualOverride = 0
          WHERE status = 'QUEUED'
     """)
     suspend fun pauseAllQueuedWithReason(reason: PauseReason): Int
 
     @Query("""
         UPDATE download
-           SET requestedAction = 'PAUSE', pauseReason = 'USER'
+           SET status = 'PAUSED', pauseReason = 'SCHEDULE_WINDOW', requestedAction = 'NONE'
+         WHERE status = 'QUEUED' AND manualOverride = 0
+    """)
+    suspend fun pauseNonManualQueuedForSchedule(): Int
+
+    @Query("""
+        UPDATE download
+           SET requestedAction = 'PAUSE', pauseReason = 'USER', manualOverride = 0
          WHERE status IN ('ACTIVE','VERIFYING','PUBLISHING')
     """)
     suspend fun requestPauseAllActive(): Int
 
     @Query("SELECT id FROM download WHERE status IN ('ACTIVE','VERIFYING','PUBLISHING')")
     suspend fun activeTransferIds(): List<Long>
+
+    @Query("SELECT id FROM download WHERE status IN ('ACTIVE','VERIFYING','PUBLISHING') AND manualOverride = 0")
+    suspend fun activeNonManualTransferIds(): List<Long>
 
     @Query("""
         UPDATE download
@@ -530,14 +623,15 @@ interface DownloadDao {
 
     @Query("""
         UPDATE download
-           SET status = 'PAUSED', pauseReason = :reason, requestedAction = 'NONE'
+           SET status = 'PAUSED', pauseReason = :reason, requestedAction = 'NONE',
+               manualOverride = 0
          WHERE id IN (:ids) AND status = 'QUEUED'
     """)
     suspend fun pauseQueuedByIds(ids: List<Long>, reason: PauseReason): Int
 
     @Query("""
         UPDATE download
-           SET requestedAction = 'PAUSE', pauseReason = 'USER'
+           SET requestedAction = 'PAUSE', pauseReason = 'USER', manualOverride = 0
          WHERE id IN (:ids) AND status IN ('ACTIVE','VERIFYING','PUBLISHING')
     """)
     suspend fun requestPauseActiveByIds(ids: List<Long>): Int
@@ -546,32 +640,36 @@ interface DownloadDao {
         UPDATE download
            SET status = 'QUEUED', pauseReason = 'NONE', nextRetryAt = NULL, scheduledAt = NULL,
                errorCode = NULL, errorClass = NULL, requestedAction = 'RESUME',
+               manualOverride = :manualOverride,
                ownerToken = NULL, ownerHeartbeatAt = NULL, executionHost = 'NONE'
          WHERE id IN (:ids) AND status IN ('PAUSED','QUEUED','FAILED')
     """)
-    suspend fun prepareForResumeByIds(ids: List<Long>): Int
+    suspend fun prepareForResumeByIds(ids: List<Long>, manualOverride: Boolean = true): Int
 
     @Query("""
         UPDATE download
            SET status = 'QUEUED', pauseReason = 'NONE', nextRetryAt = NULL, scheduledAt = NULL,
                errorCode = NULL, errorClass = NULL, requestedAction = 'RESUME',
+               manualOverride = :manualOverride,
                ownerToken = NULL, ownerHeartbeatAt = NULL, executionHost = 'NONE'
          WHERE status = 'PAUSED'
     """)
-    suspend fun resumeAllPaused(): Int
+    suspend fun resumeAllPaused(manualOverride: Boolean = false): Int
 
     @Query("""
         UPDATE download
            SET status = 'QUEUED', pauseReason = 'NONE', nextRetryAt = NULL, scheduledAt = NULL,
                errorCode = NULL, errorClass = NULL, requestedAction = 'RESUME',
+               manualOverride = :manualOverride,
                ownerToken = NULL, ownerHeartbeatAt = NULL, executionHost = 'NONE'
          WHERE status = 'PAUSED' AND pauseReason != 'SCHEDULE_WINDOW'
     """)
-    suspend fun resumeAllUserPaused(): Int
+    suspend fun resumeAllUserPaused(manualOverride: Boolean = false): Int
 
     @Query("""
         UPDATE download
            SET status = 'PAUSED', pauseReason = 'SCHEDULE_WINDOW', requestedAction = 'NONE',
+               manualOverride = 0,
                nextRetryAt = NULL, scheduledAt = NULL, errorCode = NULL, errorClass = NULL,
                ownerToken = NULL, ownerHeartbeatAt = NULL, executionHost = 'NONE'
          WHERE id IN (:ids) AND status IN ('QUEUED', 'PAUSED', 'FAILED')
@@ -580,7 +678,7 @@ interface DownloadDao {
 
     @Query("""
         UPDATE download
-           SET requestedAction = 'PAUSE', pauseReason = 'SCHEDULE_WINDOW'
+           SET requestedAction = 'PAUSE', pauseReason = 'SCHEDULE_WINDOW', manualOverride = 0
          WHERE id IN (:ids) AND status IN ('ACTIVE', 'VERIFYING', 'PUBLISHING')
     """)
     suspend fun requestScheduleActiveByIds(ids: List<Long>): Int
@@ -818,15 +916,34 @@ abstract class AnalyticsDao {
          WHERE downloadId = :downloadId AND timestamp BETWEEN :from AND :to
     """)
     abstract suspend fun averageSpeed(downloadId: Long, from: Long, to: Long): Long
-
     @Query("SELECT COALESCE(MAX(bytesPerSecond), 0) FROM speed_sample")
     abstract fun observeOverallPeakSpeed(): Flow<Long>
+
+    @Query("SELECT COALESCE(MAX(bytesPerSecond), 0) FROM speed_sample WHERE timestamp >= :sinceMs")
+    abstract fun observePeakSpeedSince(sinceMs: Long): Flow<Long>
 
     @Query("SELECT COALESCE(AVG(bytesPerSecond), 0) FROM speed_sample WHERE bytesPerSecond > 0")
     abstract fun observeOverallAverageSpeed(): Flow<Long>
 
+    @Query("""
+        SELECT COALESCE(AVG(bytesPerSecond), 0) FROM speed_sample
+         WHERE bytesPerSecond > 0 AND timestamp >= :sinceMs
+    """)
+    abstract fun observeAverageSpeedSince(sinceMs: Long): Flow<Long>
+
     @Query("SELECT networkType, COALESCE(SUM(bytesDelta), 0) AS totalBytes FROM speed_sample GROUP BY networkType")
     abstract fun observeBytesByNetworkType(): Flow<List<NetworkUsageRow>>
+
+    @Query("""
+        SELECT networkType, COALESCE(SUM(bytesDelta), 0) AS totalBytes
+          FROM speed_sample
+         WHERE timestamp >= :sinceMs
+         GROUP BY networkType
+    """)
+    abstract fun observeBytesByNetworkTypeSince(sinceMs: Long): Flow<List<NetworkUsageRow>>
+
+    @Query("DELETE FROM speed_sample")
+    abstract suspend fun clearAllSamples(): Int
 
     @Query("SELECT * FROM download_event_log ORDER BY timestamp DESC")
     abstract fun pagedEventLog(): PagingSource<Int, DownloadEventLogEntity>

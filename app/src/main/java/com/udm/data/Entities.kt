@@ -66,9 +66,16 @@ data class DownloadEntity(
     val createdAt: Long,
     val startedAt: Long? = null,
     val finishedAt: Long? = null,
-    val queueOrder: Long = createdAt
+    val queueOrder: Long = createdAt,
+    val manualOverride: Boolean = false,
+    val proxyMode: String = "DEFAULT",
+    val proxyHost: String? = null,
+    val proxyPort: Int = 0,
+    val proxyUsername: String? = null,
+    val proxyPasswordBlob: String? = null,
+    val activeDurationMs: Long = 0L,
+    val originPageUrl: String? = null
 )
-
 @Entity(
     tableName = "download_segment",
     foreignKeys = [

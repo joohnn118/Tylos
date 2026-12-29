@@ -148,8 +148,6 @@ object ArchiveFormatDetector {
         mimeType: String? = null
     ): ArchiveFormat {
         val lower = fileName.trim().lowercase(Locale.US)
-
-        // 1. Magic-byte detection (most reliable regardless of file extension)
         if (matchesZipMagic(headerBytes)) return ArchiveFormat.ZIP
         if (matches7zMagic(headerBytes)) return ArchiveFormat.SEVEN_Z
         if (matchesRarMagic(headerBytes)) return ArchiveFormat.RAR_UNSUPPORTED
@@ -168,8 +166,6 @@ object ArchiveFormatDetector {
             }
         }
         if (matchesTarMagic(headerBytes)) return ArchiveFormat.TAR
-
-        // 2. Fallback to filename & MIME type
         return when {
             lower.endsWith(".tar.gz") || lower.endsWith(".tgz") -> ArchiveFormat.TAR_GZ
             lower.endsWith(".tar.xz") || lower.endsWith(".txz") -> ArchiveFormat.TAR_XZ

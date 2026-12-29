@@ -699,6 +699,27 @@ class PrivateBrowserActivity : UdmActivity() {
                                     ) {
                                         if (!isStartPage) {
                                             DropdownMenuItem(
+                                                text = {
+                                                    Text(
+                                                        stringResource(
+                                                            if (isLoading) R.string.browser_stop
+                                                            else R.string.browser_reload
+                                                        )
+                                                    )
+                                                },
+                                                leadingIcon = {
+                                                    Icon(
+                                                        imageVector = if (isLoading) Icons.Default.Close else Icons.Default.Refresh,
+                                                        contentDescription = null
+                                                    )
+                                                },
+                                                onClick = {
+                                                    showMenu = false
+                                                    if (isLoading) webViewRef.value?.stopLoading()
+                                                    else webViewRef.value?.reload()
+                                                }
+                                            )
+                                            DropdownMenuItem(
                                                 text = { Text(stringResource(R.string.browser_forward)) },
                                                 leadingIcon = {
                                                     Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null)
@@ -829,14 +850,7 @@ class PrivateBrowserActivity : UdmActivity() {
         val primaryColor = MaterialTheme.colorScheme.primary
         Box(
             modifier = modifier
-                .background(
-                    Brush.verticalGradient(
-                        listOf(
-                            primaryColor.copy(alpha = 0.16f),
-                            MaterialTheme.colorScheme.background
-                        )
-                    )
-                )
+                .background(MaterialTheme.colorScheme.background)
                 .padding(horizontal = 24.dp),
             contentAlignment = Alignment.Center
         ) {

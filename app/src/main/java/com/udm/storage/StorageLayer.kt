@@ -32,6 +32,7 @@ import kotlinx.coroutines.sync.withLock
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.io.OutputStream
 import java.io.RandomAccessFile
 import java.security.MessageDigest
@@ -630,8 +631,14 @@ class StagingManager @Inject constructor(
         val isNew = !file.exists() || file.length() == 0L
         val raf = RandomAccessFile(file, "rw")
         if (isNew && totalBytes != null && totalBytes in 1..PREALLOCATE_LIMIT_BYTES) {
-            runCatching { raf.setLength(totalBytes) }
-                .onFailure { RedactingLogger.w(TAG, "Pre-allocation skipped") }
+            val allocated = runCatching {
+                Os.posix_fallocate(raf.fd, 0L, totalBytes)
+                true
+            }.getOrDefault(false)
+            if (!allocated) {
+                runCatching { raf.setLength(totalBytes) }
+                    .onFailure { RedactingLogger.w(TAG, "Pre-allocation skipped") }
+            }
         }
         return raf
     }
@@ -963,18 +970,52 @@ class Publisher @Inject constructor(
             rootTree to null
         }
     }
-
     private fun writeFileToUri(
         source: File,
         destinationUri: Uri,
         onProgress: ((copiedBytes: Long, totalBytes: Long) -> Unit)? = null
     ): Boolean {
-        val out = openTruncatedOutputStream(destinationUri) ?: return false
         val total = source.length().coerceAtLeast(0L)
-        var copied = 0L
-        var lastEmitMs = SystemClock.elapsedRealtime()
         onProgress?.invoke(0L, total)
 
+        val zeroCopySuccess = runCatching {
+            val pfd = runCatching { context.contentResolver.openFileDescriptor(destinationUri, "wt") }.getOrNull()
+                ?: context.contentResolver.openFileDescriptor(destinationUri, "w")
+                ?: return@runCatching false
+            pfd.use { descriptor ->
+                FileInputStream(source).channel.use { srcChannel ->
+                    FileOutputStream(descriptor.fileDescriptor).channel.use { dstChannel ->
+                        var position = 0L
+                        var lastEmitMs = SystemClock.elapsedRealtime()
+                        val chunkBytes = 4L * 1024L * 1024L
+                        while (position < total) {
+                            val transferred = srcChannel.transferTo(position, minOf(chunkBytes, total - position), dstChannel)
+                            if (transferred <= 0L) break
+                            position += transferred
+                            if (onProgress != null && total > 0L) {
+                                val now = SystemClock.elapsedRealtime()
+                                if ((now - lastEmitMs) >= PROGRESS_EMIT_INTERVAL_MS) {
+                                    lastEmitMs = now
+                                    onProgress(position, total)
+                                }
+                            }
+                        }
+                        if (position < total) return@runCatching false
+                        runCatching { dstChannel.force(false) }
+                        true
+                    }
+                }
+            }
+        }.getOrDefault(false)
+
+        if (zeroCopySuccess) {
+            onProgress?.invoke(total, total)
+            return true
+        }
+
+        val out = openTruncatedOutputStream(destinationUri) ?: return false
+        var copied = 0L
+        var lastEmitMs = SystemClock.elapsedRealtime()
         out.use { stream ->
             FileInputStream(source).use { input ->
                 val buffer = ByteArray(COPY_BUFFER_BYTES)
@@ -997,7 +1038,6 @@ class Publisher @Inject constructor(
         onProgress?.invoke(total, total)
         return true
     }
-
     private fun openTruncatedOutputStream(uri: Uri): OutputStream? =
         runCatching { context.contentResolver.openOutputStream(uri, "wt") }.getOrNull()
             ?: context.contentResolver.openOutputStream(uri, "w")

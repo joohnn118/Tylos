@@ -5,6 +5,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import com.udm.R
 import com.udm.common.AppDispatchers
+import com.udm.network.OriginScope
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
@@ -61,7 +62,6 @@ class AdBlockEngine @Inject constructor(
                         val line = raw.trim()
                         if (line.isEmpty() || line.startsWith('#')) return@forEach
                         val token = if (line.contains(' ') || line.contains('\t')) {
-                            // Supports both plain domain lists and hosts-file format ("0.0.0.0 domain")
                             line.split(Regex("\\s+")).lastOrNull().orEmpty()
                         } else {
                             line
@@ -104,8 +104,6 @@ class AdBlockEngine @Inject constructor(
     ): Boolean {
         val level = currentLevel
         if (level == AdBlockLevel.OFF) return false
-
-        // Never block top-level document navigation initiated by user
         if (request.isForMainFrame) return false
 
         val allowlist = allowlistRef.get()
@@ -143,7 +141,71 @@ class AdBlockEngine @Inject constructor(
         }
         return false
     }
+    private val redirectTrapPathMarkers = arrayOf(
+        "/popunder",
+        "/pop.php",
+        "/afu.php",
+        "/adclick",
+        "/adserver/",
+        "/pagead/",
+        "doubleclick.",
+        "propellerads",
+        "exoclick",
+        "adsterra",
+        "clickadu",
+        "onclickalgo",
+        "juicyads",
+        "trafficjunky"
+    )
 
+    private val directFileExts = setOf(
+        "mp4", "mkv", "webm", "mov", "avi", "m4v", "ts", "m3u8",
+        "mp3", "m4a", "flac", "ogg", "opus", "wav", "aac",
+        "zip", "rar", "7z", "tar", "gz", "xz", "iso",
+        "apk", "apks", "xapk", "exe", "msi", "dmg", "deb", "torrent",
+        "pdf", "epub", "doc", "docx", "xls", "xlsx", "ppt", "pptx"
+    )
+
+    fun shouldBlockRedirectTrap(
+        targetUrl: String?,
+        pageUrl: String?,
+        isUserGesture: Boolean,
+        isRedirect: Boolean,
+        isPageAlreadyLoaded: Boolean
+    ): Boolean {
+        if (currentLevel == AdBlockLevel.OFF && !blockPopupsEnabled) return false
+        if (targetUrl.isNullOrBlank() || pageUrl.isNullOrBlank()) return false
+        if (!(targetUrl.startsWith("http://", true) || targetUrl.startsWith("https://", true))) return false
+        if (!(pageUrl.startsWith("http://", true) || pageUrl.startsWith("https://", true))) return false
+
+        val pageHost = normalizeHost(pageUrl)
+        if (pageHost.isNotEmpty() && matchesHostSet(pageHost, allowlistRef.get())) {
+            return false
+        }
+
+        val targetDomain = OriginScope.registrableDomain(targetUrl) ?: return false
+        val pageDomain = OriginScope.registrableDomain(pageUrl) ?: return false
+        if (targetDomain == pageDomain) return false
+
+        val targetHost = normalizeHost(targetUrl)
+        if (targetHost.isEmpty()) return false
+        if (matchesHostSet(targetHost, blockedHostsRef.get())) {
+            return true
+        }
+        val path = targetUrl.lowercase(Locale.US).substringBefore('?').substringBefore('#')
+        val ext = path.substringAfterLast('/', "").substringAfterLast('.', "")
+        if (ext in directFileExts) return false
+
+        val lowerUrl = targetUrl.lowercase(Locale.US)
+        for (marker in redirectTrapPathMarkers) {
+            if (lowerUrl.contains(marker)) return true
+        }
+        if (!blockPopupsEnabled) return false
+        if (!isUserGesture && (isPageAlreadyLoaded || (isRedirect && currentLevel == AdBlockLevel.AGGRESSIVE))) {
+            return true
+        }
+        return false
+    }
     fun shouldBlockPopup(
         targetUrl: String?,
         pageHostOrUrl: String?,
@@ -159,9 +221,14 @@ class AdBlockEngine @Inject constructor(
 
         val targetHost = normalizeHost(targetUrl)
         if (targetHost.isEmpty()) return false
-        return matchesHostSet(targetHost, blockedHostsRef.get())
-    }
+        if (matchesHostSet(targetHost, blockedHostsRef.get())) return true
 
+        val lowerUrl = targetUrl.lowercase(Locale.US)
+        for (marker in redirectTrapPathMarkers) {
+            if (lowerUrl.contains(marker)) return true
+        }
+        return false
+    }
     fun createBlockedResponse(): WebResourceResponse =
         WebResourceResponse(
             "text/plain",

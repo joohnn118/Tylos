@@ -1,5 +1,7 @@
 package com.udm.common
 
+import java.util.Locale
+
 sealed interface AppResult<out T> {
     data class Success<T>(val value: T) : AppResult<T>
     data class Failure(val error: AppError) : AppResult<Nothing>
@@ -174,6 +176,64 @@ enum class EnqueueMode {
     ADD_PAUSED,
     SCHEDULE_QUEUE
 }
+
+enum class PerLinkProxyMode {
+    DEFAULT,
+    DIRECT,
+    HTTP,
+    SOCKS5;
+
+    companion object {
+        fun fromRaw(raw: String?): PerLinkProxyMode =
+            entries.firstOrNull { it.name.equals(raw?.trim(), ignoreCase = true) } ?: DEFAULT
+    }
+}
+
+/** Natural, locale-independent ordering: part01 -> part02 -> part10, S01E01 -> S01E12. */
+object NaturalSort {
+    private val tokenPattern = Regex("\\d+|\\D+")
+
+    private data class SortKey(val original: String, val tokens: List<String>)
+
+    private fun key(value: String): SortKey = SortKey(
+        original = value,
+        tokens = tokenPattern.findAll(value.lowercase(Locale.ROOT)).map { it.value }.toList()
+    )
+
+    fun <T> sorted(values: List<T>, selector: (T) -> String): List<T> {
+        if (values.size <= 1) return values
+        val decorated = values.map { it to key(selector(it)) }
+        return decorated.sortedWith { left, right -> compareKeys(left.second, right.second) }.map { it.first }
+    }
+
+    fun compare(left: String, right: String): Int = compareKeys(key(left), key(right))
+
+    private fun compareKeys(left: SortKey, right: SortKey): Int {
+        val a = left.tokens
+        val b = right.tokens
+        val shared = minOf(a.size, b.size)
+        for (i in 0 until shared) {
+            val x = a[i]
+            val y = b[i]
+            val cmp = if (x.first().isDigit() && y.first().isDigit()) {
+                val nx = x.trimStart('0').ifEmpty { "0" }
+                val ny = y.trimStart('0').ifEmpty { "0" }
+                when {
+                    nx.length != ny.length -> nx.length.compareTo(ny.length)
+                    nx != ny -> nx.compareTo(ny)
+                    else -> x.length.compareTo(y.length)
+                }
+            } else {
+                x.compareTo(y)
+            }
+            if (cmp != 0) return cmp
+        }
+        val sizeCmp = a.size.compareTo(b.size)
+        if (sizeCmp != 0) return sizeCmp
+        return left.original.compareTo(right.original, ignoreCase = true)
+    }
+}
+
 data class TransferNotificationState(
     val activeCount: Int,
     val totalBytesPerSecond: Long,

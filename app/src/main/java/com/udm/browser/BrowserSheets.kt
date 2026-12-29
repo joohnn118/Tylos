@@ -54,6 +54,7 @@ import com.udm.common.ContextLocale
 import com.udm.common.LatinText
 import com.udm.common.LocaleNumbers
 import com.udm.data.AppSettings
+import com.udm.designsystem.UdmSwitch
 import kotlin.math.abs
 private enum class TabGridMode {
     NORMAL,
@@ -556,15 +557,7 @@ private fun VisualTabCard(
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .background(
-                                    Brush.verticalGradient(
-                                        listOf(
-                                            primaryColor.copy(alpha = 0.22f),
-                                            secondaryColor.copy(alpha = 0.10f),
-                                            MaterialTheme.colorScheme.background
-                                        )
-                                    )
-                                ),
+                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.32f)),
                             contentAlignment = Alignment.Center
                         ) {
                             Column(
@@ -836,14 +829,13 @@ fun SiteShieldSheet(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        Switch(
+                        UdmSwitch(
                             checked = !isSiteAllowlisted,
                             onCheckedChange = { onToggleSiteAllowlist() }
                         )
                     }
                 }
             }
-
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     text = stringResource(R.string.browser_shield_level_title),
@@ -869,7 +861,6 @@ fun SiteShieldSheet(
                     }
                 }
             }
-
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -880,7 +871,7 @@ fun SiteShieldSheet(
                     style = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier.weight(1f)
                 )
-                Switch(checked = blockPopups, onCheckedChange = onTogglePopups)
+                UdmSwitch(checked = blockPopups, onCheckedChange = onTogglePopups)
             }
 
             Row(
@@ -893,7 +884,7 @@ fun SiteShieldSheet(
                     style = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier.weight(1f)
                 )
-                Switch(checked = forceHttps, onCheckedChange = onToggleForceHttps)
+                UdmSwitch(checked = forceHttps, onCheckedChange = onToggleForceHttps)
             }
         }
     }
@@ -1160,7 +1151,6 @@ private fun SettingsGroupCard(
         }
     }
 }
-
 @Composable
 private fun SettingsToggleRow(
     label: String,
@@ -1177,10 +1167,9 @@ private fun SettingsToggleRow(
             style = MaterialTheme.typography.bodyMedium,
             modifier = Modifier.weight(1f).padding(end = 8.dp)
         )
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
+        UdmSwitch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }
-
 @Composable
 private fun ClearDataCheckRow(
     label: String,
@@ -1200,53 +1189,114 @@ private fun ClearDataCheckRow(
         )
     }
 }
-
 @Composable
 internal fun ShieldVectorIcon(
     active: Boolean,
     tint: Color,
     modifier: Modifier = Modifier
 ) {
+    val slashGapColor = MaterialTheme.colorScheme.surface
     Canvas(modifier = modifier) {
-        val w = size.width
-        val h = size.height
-        val shield = Path().apply {
-            moveTo(w * 0.50f, h * 0.08f)
-            lineTo(w * 0.88f, h * 0.24f)
-            lineTo(w * 0.84f, h * 0.58f)
-            quadraticTo(w * 0.78f, h * 0.82f, w * 0.50f, h * 0.94f)
-            quadraticTo(w * 0.22f, h * 0.82f, w * 0.16f, h * 0.58f)
-            lineTo(w * 0.12f, h * 0.24f)
+        val s = minOf(size.width, size.height) / 48f
+        val ox = (size.width - 48f * s) / 2f
+        val oy = (size.height - 48f * s) / 2f
+        fun x(v: Float) = ox + v * s
+        fun y(v: Float) = oy + v * s
+
+        val fillAlpha = if (active) 0.17f else 0.06f
+        val mainAlpha = if (active) 1.0f else 0.52f
+        val secondaryAlpha = if (active) 0.72f else 0.36f
+
+        val outerShield = Path().apply {
+            moveTo(x(24.0f), y(5.0f))
+            lineTo(x(30.2f), y(9.4f))
+            lineTo(x(41.8f), y(11.2f))
+            lineTo(x(39.0f), y(19.2f))
+            cubicTo(x(38.1f), y(21.8f), x(37.4f), y(24.4f), x(36.2f), y(27.2f))
+            cubicTo(x(33.6f), y(33.4f), x(29.5f), y(38.8f), x(24.0f), y(43.2f))
+            cubicTo(x(18.5f), y(38.8f), x(14.4f), y(33.4f), x(11.8f), y(27.2f))
+            cubicTo(x(10.6f), y(24.4f), x(9.9f), y(21.8f), x(9.0f), y(19.2f))
+            lineTo(x(6.2f), y(11.2f))
+            lineTo(x(17.8f), y(9.4f))
             close()
         }
+        drawPath(outerShield, color = tint.copy(alpha = fillAlpha))
         drawPath(
-            path = shield,
-            color = tint,
-            style = Stroke(width = 1.8.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+            path = outerShield,
+            color = tint.copy(alpha = mainAlpha),
+            style = Stroke(width = 2.6f * s, cap = StrokeCap.Round, join = StrokeJoin.Round)
         )
-        if (active) {
-            val check = Path().apply {
-                moveTo(w * 0.34f, h * 0.52f)
-                lineTo(w * 0.46f, h * 0.64f)
-                lineTo(w * 0.68f, h * 0.40f)
-            }
-            drawPath(
-                path = check,
-                color = tint,
-                style = Stroke(width = 1.8.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+
+        val leftWingTop = Path().apply {
+            moveTo(x(10.4f), y(14.8f))
+            lineTo(x(21.0f), y(21.2f))
+            lineTo(x(19.8f), y(24.4f))
+            lineTo(x(12.1f), y(19.8f))
+            close()
+        }
+        val leftWingBottom = Path().apply {
+            moveTo(x(13.2f), y(23.0f))
+            lineTo(x(21.2f), y(27.6f))
+            lineTo(x(20.4f), y(30.8f))
+            lineTo(x(14.7f), y(27.4f))
+            close()
+        }
+        val rightWingTop = Path().apply {
+            moveTo(x(37.6f), y(14.8f))
+            lineTo(x(27.0f), y(21.2f))
+            lineTo(x(28.2f), y(24.4f))
+            lineTo(x(35.9f), y(19.8f))
+            close()
+        }
+        val rightWingBottom = Path().apply {
+            moveTo(x(34.8f), y(23.0f))
+            lineTo(x(26.8f), y(27.6f))
+            lineTo(x(27.6f), y(30.8f))
+            lineTo(x(33.3f), y(27.4f))
+            close()
+        }
+        val crestHead = Path().apply {
+            moveTo(x(24.0f), y(10.2f))
+            lineTo(x(27.4f), y(15.2f))
+            lineTo(x(24.0f), y(18.2f))
+            lineTo(x(20.6f), y(15.2f))
+            close()
+        }
+        val crestSpine = Path().apply {
+            moveTo(x(24.0f), y(20.6f))
+            lineTo(x(26.2f), y(24.5f))
+            lineTo(x(24.0f), y(37.2f))
+            lineTo(x(21.8f), y(24.5f))
+            close()
+        }
+
+        val mainTint = tint.copy(alpha = mainAlpha)
+        val secondaryTint = tint.copy(alpha = secondaryAlpha)
+        drawPath(leftWingTop, color = mainTint)
+        drawPath(leftWingBottom, color = secondaryTint)
+        drawPath(rightWingTop, color = mainTint)
+        drawPath(rightWingBottom, color = secondaryTint)
+        drawPath(crestHead, color = mainTint)
+        drawPath(crestSpine, color = mainTint)
+
+        if (!active) {
+            drawLine(
+                color = slashGapColor,
+                start = Offset(x(9.5f), y(9.5f)),
+                end = Offset(x(38.5f), y(38.5f)),
+                strokeWidth = 5.0f * s,
+                cap = StrokeCap.Round
             )
-        } else {
             drawLine(
                 color = tint,
-                start = Offset(w * 0.26f, h * 0.26f),
-                end = Offset(w * 0.74f, h * 0.74f),
-                strokeWidth = 1.8.dp.toPx(),
+                start = Offset(x(9.5f), y(9.5f)),
+                end = Offset(x(38.5f), y(38.5f)),
+                strokeWidth = 2.6f * s,
                 cap = StrokeCap.Round
             )
         }
     }
 }
-
 @Composable
 internal fun MoonVectorIcon(
     tint: Color,

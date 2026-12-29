@@ -1,9 +1,11 @@
 package com.udm.download
 
 import android.os.SystemClock
+import android.system.Os
 import com.udm.common.*
 import com.udm.data.*
 import com.udm.network.AllowHttpTag
+import com.udm.network.CachingDns
 import com.udm.network.CapabilityProber
 import com.udm.network.CleartextPolicyException
 import com.udm.network.HostProfileCache
@@ -212,15 +214,12 @@ class ConnectionBudget internal constructor(
         }
     }
 }
-
-
 object SegmentPlanner {
 
     const val MIN_SEGMENT_BYTES = 512L * 1024
-    const val MIN_SPLIT_CHUNK_BYTES = 512L * 1024
+    const val MIN_SPLIT_CHUNK_BYTES = 256L * 1024
     const val MIN_SEGMENTABLE_TOTAL = 2L * 1024 * 1024
     const val ALIGNMENT = 64L * 1024
-
     fun autoInitialConnections(totalBytes: Long, hostCap: Int): Int {
         if (totalBytes < MIN_SEGMENTABLE_TOTAL) return 1
         val sizeBased = when {
@@ -311,18 +310,22 @@ class PositionedStagingFile(file: File, preallocateTo: Long?) : Closeable {
 
     private val raf = RandomAccessFile(file, "rw")
     private val channel: FileChannel = raf.channel
-
     init {
         if (preallocateTo != null) {
             val currentLen = raf.length()
             if (currentLen > preallocateTo) {
                 runCatching { raf.setLength(preallocateTo) }
             } else if (preallocateTo <= StagingManager.PREALLOCATE_LIMIT_BYTES && currentLen < preallocateTo) {
-                runCatching { raf.setLength(preallocateTo) }
+                val allocated = runCatching {
+                    Os.posix_fallocate(raf.fd, 0L, preallocateTo)
+                    true
+                }.getOrDefault(false)
+                if (!allocated) {
+                    runCatching { raf.setLength(preallocateTo) }
+                }
             }
         }
     }
-
     fun writeAt(position: Long, data: ByteArray, length: Int) {
         val buffer = ByteBuffer.wrap(data, 0, length)
         var pos = position
@@ -341,7 +344,6 @@ class PositionedStagingFile(file: File, preallocateTo: Long?) : Closeable {
         runCatching { raf.close() }
     }
 }
-
 class SegmentHandle(
     val rowId: Long,
     val index: Int,
@@ -351,6 +353,7 @@ class SegmentHandle(
 ) {
     private val _endByte = AtomicLong(initialEndByte)
     private val _currentByte = AtomicLong(initialCurrentByte)
+    private val lastCheckpointedByte = AtomicLong(initialCurrentByte)
     private val claimed = AtomicBoolean(false)
     private val startedAtElapsedMs = AtomicLong(0L)
     private val lastProgressElapsedMs = AtomicLong(0L)
@@ -375,6 +378,13 @@ class SegmentHandle(
     }
 
     fun advance(bytes: Int): Long = _currentByte.addAndGet(bytes.toLong())
+
+    fun consumeDirtyCheckpoint(): Long? {
+        val current = _currentByte.get()
+        val prev = lastCheckpointedByte.get()
+        if (current == prev) return null
+        return if (lastCheckpointedByte.compareAndSet(prev, current)) current else current
+    }
 
     fun markAttemptStarted(nowElapsedMs: Long) {
         startedAtElapsedMs.compareAndSet(0L, nowElapsedMs)
@@ -405,7 +415,6 @@ class SegmentHandle(
         }
     }
 }
-
 class ActiveCallWatch(
     val id: Long,
     val call: Call,
@@ -413,6 +422,11 @@ class ActiveCallWatch(
 ) {
     val stalled = AtomicBoolean(false)
     val waitingSinceElapsedMs = AtomicLong(0L)
+    private val streamStartedAtMs = AtomicLong(0L)
+    private val speedWindowStartMs = AtomicLong(0L)
+    private val speedWindowBytes = AtomicLong(0L)
+    private val lastMeasuredBps = AtomicLong(-1L)
+    private val belowThresholdSinceMs = AtomicLong(0L)
     @Volatile
     var timeoutMs: Long = STALL_CONNECT_TIMEOUT_MS
 
@@ -424,9 +438,75 @@ class ActiveCallWatch(
     fun endNetworkWait() {
         waitingSinceElapsedMs.set(0L)
     }
+
+    fun beginStreaming() {
+        val now = SystemClock.elapsedRealtime()
+        streamStartedAtMs.set(now)
+        speedWindowStartMs.set(now)
+        speedWindowBytes.set(0L)
+        lastMeasuredBps.set(-1L)
+        belowThresholdSinceMs.set(0L)
+    }
+
+    fun recordStreamBytes(count: Int) {
+        if (count <= 0) return
+        val accumulated = speedWindowBytes.addAndGet(count.toLong())
+        val start = speedWindowStartMs.get()
+        if (start <= 0L) {
+            speedWindowStartMs.set(SystemClock.elapsedRealtime())
+            return
+        }
+        val now = SystemClock.elapsedRealtime()
+        val elapsed = now - start
+        if (elapsed >= SPEED_BUCKET_MS) {
+            val bps = (accumulated * 1_000L) / elapsed.coerceAtLeast(1L)
+            lastMeasuredBps.set(bps)
+            speedWindowStartMs.set(now)
+            speedWindowBytes.set(0L)
+        }
+    }
+
+    fun currentSpeedBps(nowElapsedMs: Long): Long {
+        val started = streamStartedAtMs.get()
+        if (started <= 0L || (nowElapsedMs - started) < SPEED_WARMUP_MS) return -1L
+        val winStart = speedWindowStartMs.get()
+        val elapsed = (nowElapsedMs - winStart).coerceAtLeast(0L)
+        return when {
+            elapsed >= SPEED_WARMUP_MS -> (speedWindowBytes.get() * 1_000L) / elapsed.coerceAtLeast(1L)
+            else -> lastMeasuredBps.get()
+        }
+    }
+
+    fun checkLowSpeedStall(
+        nowElapsedMs: Long,
+        thresholdBps: Long,
+        requiredDurationMs: Long
+    ): Boolean {
+        val bps = currentSpeedBps(nowElapsedMs)
+        if (bps < 0L) return false
+        if (bps >= thresholdBps) {
+            belowThresholdSinceMs.set(0L)
+            return false
+        }
+        belowThresholdSinceMs.compareAndSet(0L, nowElapsedMs)
+        val since = belowThresholdSinceMs.get()
+        return since > 0L && (nowElapsedMs - since) >= requiredDurationMs
+    }
+
     companion object {
-        const val STALL_CONNECT_TIMEOUT_MS = 12_000L
-        const val STALL_READ_TIMEOUT_MS = 14_000L
+        const val STALL_CONNECT_TIMEOUT_MS = 8_000L
+        const val STALL_READ_TIMEOUT_MS = 7_000L
+        const val LOW_SPEED_WINDOW_MS = 7_000L
+
+        const val VPN_CONNECT_TIMEOUT_MS = 12_000L
+        const val VPN_READ_TIMEOUT_MS = 12_000L
+        const val VPN_LOW_SPEED_WINDOW_MS = 10_000L
+
+        const val HARD_FLOOR_LOW_SPEED_BPS = 2L * 1024L
+        const val RELATIVE_MIN_PEER_AVG_BPS = 32L * 1024L
+        const val RELATIVE_MAX_THRESHOLD_BPS = 16L * 1024L
+        private const val SPEED_BUCKET_MS = 2_000L
+        private const val SPEED_WARMUP_MS = 1_500L
     }
 }
 
@@ -443,7 +523,8 @@ class SegmentWorker(
         val expectedETag: String?,
         val expectedLastModified: String?,
         val totalBytes: Long,
-        val extraHeaders: Map<String, String>
+        val extraHeaders: Map<String, String>,
+        val isVpnActive: Boolean = false
     )
 
     sealed interface Outcome {
@@ -461,7 +542,8 @@ class SegmentWorker(
         onProgress: (Int) -> Unit,
         onWatchStart: (ActiveCallWatch) -> Unit,
         onWatchEnd: (ActiveCallWatch) -> Unit,
-        reusableBuffer: ByteArray = ByteArray(WRITE_BUFFER_BYTES)
+        reusableBuffer: ByteArray = ByteArray(WRITE_BUFFER_BYTES),
+        forceFreshConnection: Boolean = false
     ): Outcome {
         val (rangeStart, rangeEnd) = handle.boundaryLock.withLock {
             handle.currentByte to handle.endByte
@@ -474,6 +556,7 @@ class SegmentWorker(
             .header("Accept-Encoding", "identity")
             .header("Range", "bytes=$rangeStart-$rangeEnd")
             .apply {
+                if (forceFreshConnection) header("Connection", "close")
                 config.ifRangeValidator?.let { header("If-Range", it) }
                 config.extraHeaders.forEach { (k, v) -> header(k, v) }
             }
@@ -494,9 +577,14 @@ class SegmentWorker(
         }
 
         val madeProgressFlag = AtomicBoolean(false)
+        val connectTimeoutMs = if (config.isVpnActive) {
+            ActiveCallWatch.VPN_CONNECT_TIMEOUT_MS
+        } else {
+            ActiveCallWatch.STALL_CONNECT_TIMEOUT_MS
+        }
 
         return try {
-            watch.beginNetworkWait(ActiveCallWatch.STALL_CONNECT_TIMEOUT_MS)
+            watch.beginNetworkWait(connectTimeoutMs)
             val response = try {
                 call.execute()
             } finally {
@@ -584,18 +672,14 @@ class SegmentWorker(
         }
         return null
     }
-
     private fun validateHeaders(response: Response): String? {
         val expectedETag = config.expectedETag?.trim()?.takeIf { it.isNotEmpty() }
         val respETag = response.header("ETag")?.trim()?.takeIf { it.isNotEmpty() }
-        if (expectedETag != null && respETag != null && respETag != expectedETag) {
-            return "ETag changed mid-transfer"
-        }
-
-        val expectedLastMod = config.expectedLastModified?.trim()?.takeIf { it.isNotEmpty() }
-        val respLastMod = response.header("Last-Modified")?.trim()?.takeIf { it.isNotEmpty() }
-        if (expectedLastMod != null && respLastMod != null && respLastMod != expectedLastMod) {
-            return "Last-Modified changed mid-transfer"
+        val bothStrongETags = expectedETag != null && respETag != null &&
+                !expectedETag.startsWith("W/", ignoreCase = true) &&
+                !respETag.startsWith("W/", ignoreCase = true)
+        if (bothStrongETags && respETag != expectedETag) {
+            return "Strong ETag changed mid-transfer"
         }
         return null
     }
@@ -614,7 +698,13 @@ class SegmentWorker(
         val body = response.body ?: return Outcome.Failed(
             AppError(ErrorClass.TRANSIENT, "empty_body", "The server sent no data.")
         )
-        val stallReadTimeoutMs = ActiveCallWatch.STALL_READ_TIMEOUT_MS + (handle.index % 4) * 1_500L
+        val baseReadTimeoutMs = if (config.isVpnActive) {
+            ActiveCallWatch.VPN_READ_TIMEOUT_MS
+        } else {
+            ActiveCallWatch.STALL_READ_TIMEOUT_MS
+        }
+        val stallReadTimeoutMs = baseReadTimeoutMs + (handle.index % 3) * 500L
+        watch.beginStreaming()
         var pendingWriteStart = handle.currentByte
         var buffered = 0
         var windowStartMs = SystemClock.elapsedRealtime()
@@ -696,7 +786,7 @@ class SegmentWorker(
                     if (buffered > 0) flushPending(SystemClock.elapsedRealtime())
                     return Outcome.Stalled(madeProgressFlag.get())
                 }
-
+                watch.recordStreamBytes(read)
                 rate(read)
                 if (!shouldContinue()) {
                     if (buffered > 0) flushPending(SystemClock.elapsedRealtime())
@@ -733,10 +823,9 @@ class SegmentWorker(
     }
 
     private fun httpError(code: Int): AppError = CapabilityProber.mapHttpFailure(code)
-
     companion object {
-        const val WRITE_BUFFER_BYTES = 256 * 1024
-        private const val FLUSH_INTERVAL_MS = 500L
+        const val WRITE_BUFFER_BYTES = 512 * 1024
+        private const val FLUSH_INTERVAL_MS = 1_000L
         private const val TAG = "SegmentWorker"
         private val watchIdSeq = AtomicLong(0L)
     }
@@ -761,23 +850,25 @@ class SegmentedTransfer @Inject constructor(
         val totalBytes: Long,
         val extraHeaders: Map<String, String>,
         val desiredConnections: Int,
-        val maxConnections: Int = desiredConnections
+        val maxConnections: Int = desiredConnections,
+        val isVpnActive: Boolean = false
     )
-
     sealed interface Outcome {
         data object Completed : Outcome
         data object Stopped : Outcome
         data class Incompatible(val reason: String) : Outcome
         data class Failed(val error: AppError) : Outcome
     }
-
     suspend fun run(
         config: Config,
         stagingFile: File,
         segments: List<DownloadSegmentEntity>,
         rate: suspend (Int) -> Unit,
-        shouldContinue: () -> Boolean
+        shouldContinue: () -> Boolean,
+        clientOverride: OkHttpClient? = null,
+        isRateLimited: () -> Boolean = { false }
     ): Outcome = coroutineScope {
+        val effectiveClient = clientOverride ?: client
         val handles = CopyOnWriteArrayList(
             segments.filter { it.status != SegmentStatus.DONE }.map {
                 SegmentHandle(it.id, it.index, it.startByte, it.endByte, it.currentByte)
@@ -786,7 +877,6 @@ class SegmentedTransfer @Inject constructor(
         if (handles.isEmpty()) return@coroutineScope Outcome.Completed
 
         aggregator.registerSegments(config.downloadId, handles)
-
         val granted = budget.acquireInitial(
             transferId = config.downloadId,
             desired = config.desiredConnections.coerceAtMost(handles.size),
@@ -795,7 +885,6 @@ class SegmentedTransfer @Inject constructor(
         val held = AtomicInteger(granted)
         val peakConnections = AtomicInteger(granted)
         var file: PositionedStagingFile? = null
-
         val workerConfig = SegmentWorker.Config(
             downloadId = config.downloadId,
             url = config.url,
@@ -804,9 +893,9 @@ class SegmentedTransfer @Inject constructor(
             expectedETag = config.expectedETag,
             expectedLastModified = config.expectedLastModified,
             totalBytes = config.totalBytes,
-            extraHeaders = config.extraHeaders
+            extraHeaders = config.extraHeaders,
+            isVpnActive = config.isVpnActive
         )
-
         val terminalRef = AtomicReference<Outcome?>(null)
         fun recordTerminal(value: Outcome) {
             if (terminalRef.compareAndSet(null, value)) {
@@ -862,7 +951,7 @@ class SegmentedTransfer @Inject constructor(
                                 recordTerminal(Outcome.Stopped)
                                 return@launch
                             }
-                            val outcome = SegmentWorker(client, activeCalls, workerConfig).run(
+                            val outcome = SegmentWorker(effectiveClient, activeCalls, workerConfig).run(
                                 handle = handle,
                                 file = stagingHandle,
                                 rate = rate,
@@ -873,7 +962,8 @@ class SegmentedTransfer @Inject constructor(
                                 },
                                 onWatchStart = { watch -> activeWatches[watch.id] = watch },
                                 onWatchEnd = { watch -> activeWatches.remove(watch.id) },
-                                reusableBuffer = workerBuffer
+                                reusableBuffer = workerBuffer,
+                                forceFreshConnection = attempt > 0 || consecutiveStalls > 0
                             )
                             when (outcome) {
                                 SegmentWorker.Outcome.Completed -> {
@@ -917,11 +1007,12 @@ class SegmentedTransfer @Inject constructor(
                                         )
                                         return@launch
                                     }
+                                    if (config.host.isNotBlank()) CachingDns.evict(config.host)
                                     RedactingLogger.w(
                                         TAG,
                                         "Replacing stalled socket for segment ${handle.index} (stall #$consecutiveStalls)"
                                     )
-                                    delay(150L + (0..150).random())
+                                    delay(300L * consecutiveStalls.coerceAtLeast(1) + (0..200).random())
                                 }
                                 is SegmentWorker.Outcome.Incompatible -> {
                                     RedactingLogger.w(TAG, "Segmentation abandoned: ${outcome.reason}")
@@ -955,7 +1046,9 @@ class SegmentedTransfer @Inject constructor(
                                         recordTerminal(Outcome.Failed(outcome.error))
                                         return@launch
                                     }
-                                    delay(500L * attempt + (0..400).random())
+                                    if (config.host.isNotBlank()) CachingDns.evict(config.host)
+                                    val backoffMs = (750L * attempt * attempt).coerceAtMost(8_000L) + (0..400).random()
+                                    delay(backoffMs)
                                 }
                             }
                         }
@@ -1003,22 +1096,54 @@ class SegmentedTransfer @Inject constructor(
                     delay(100L)
                 }
             }
-
             val stallWatchdog = scope.launch {
+                val lowSpeedWindowMs = if (config.isVpnActive) {
+                    ActiveCallWatch.VPN_LOW_SPEED_WINDOW_MS
+                } else {
+                    ActiveCallWatch.LOW_SPEED_WINDOW_MS
+                }
                 while (isActive) {
                     delay(WATCHDOG_TICK_MS)
                     if (!shouldContinue() || terminalRef.get() != null) break
                     val now = SystemClock.elapsedRealtime()
+                    val rateLimited = isRateLimited()
+                    val watches = activeWatches.values.toList()
+
+                    var speedSum = 0L
+                    var speedCount = 0
+                    for (w in watches) {
+                        val bps = w.currentSpeedBps(now)
+                        if (bps >= 0L) {
+                            speedSum += bps
+                            speedCount++
+                        }
+                    }
+                    val peerAvgBps = if (speedCount > 0) speedSum / speedCount else 0L
+                    val dynamicLowSpeedThreshold = if (speedCount >= 2 && peerAvgBps >= ActiveCallWatch.RELATIVE_MIN_PEER_AVG_BPS) {
+                        ((peerAvgBps * 15L) / 100L).coerceIn(
+                            ActiveCallWatch.HARD_FLOOR_LOW_SPEED_BPS,
+                            ActiveCallWatch.RELATIVE_MAX_THRESHOLD_BPS
+                        )
+                    } else {
+                        ActiveCallWatch.HARD_FLOOR_LOW_SPEED_BPS
+                    }
+
                     var cancelledThisTick = 0
-                    for (watch in activeWatches.values) {
+                    for (watch in watches) {
                         if (cancelledThisTick >= MAX_STALL_CANCELS_PER_TICK) break
                         val since = watch.waitingSinceElapsedMs.get()
-                        if (since > 0L && (now - since) >= watch.timeoutMs) {
+                        val zeroByteStalled = since > 0L && (now - since) >= watch.timeoutMs
+                        val lowSpeedStalled = !rateLimited && watch.checkLowSpeedStall(
+                            nowElapsedMs = now,
+                            thresholdBps = dynamicLowSpeedThreshold,
+                            requiredDurationMs = lowSpeedWindowMs
+                        )
+                        if (zeroByteStalled || lowSpeedStalled) {
                             if (watch.stalled.compareAndSet(false, true)) {
                                 cancelledThisTick++
                                 RedactingLogger.w(
                                     TAG,
-                                    "Stall watchdog cancelling segment ${watch.segmentIndex} after ${now - since}ms"
+                                    "Stall watchdog cancelling segment ${watch.segmentIndex} (zeroByte=$zeroByteStalled, lowSpeed=$lowSpeedStalled, threshold=${dynamicLowSpeedThreshold}B/s)"
                                 )
                                 runCatching { watch.call.cancel() }
                             }
@@ -1043,6 +1168,7 @@ class SegmentedTransfer @Inject constructor(
                 var lastSampleAt = SystemClock.elapsedRealtime()
                 var lastSampleBytes = bytesReported.get()
                 var previousThroughput = 0L
+                var rampedLastTick = false
                 while (isActive && terminalRef.get() == null && shouldContinue()) {
                     delay(AUTO_RAMP_SAMPLE_MS)
                     val now = SystemClock.elapsedRealtime()
@@ -1050,11 +1176,20 @@ class SegmentedTransfer @Inject constructor(
                     val elapsed = (now - lastSampleAt).coerceAtLeast(1L)
                     val throughput = ((currentBytes - lastSampleBytes).coerceAtLeast(0L) * 1_000L) / elapsed
                     val hadThroughputBaseline = previousThroughput > 0L
+                    val throughputDroppedAfterRamp = rampedLastTick && hadThroughputBaseline &&
+                            throughput < (previousThroughput * 85L) / 100L
                     val throughputImproved = throughput > 0L &&
                             (!hadThroughputBaseline || throughput > previousThroughput + previousThroughput / 20L)
                     lastSampleAt = now
                     lastSampleBytes = currentBytes
+                    rampedLastTick = false
 
+                    if (throughputDroppedAfterRamp) {
+                        val steppedBack = (held.get() - 1).coerceAtLeast(2)
+                        dynamicMaxConnections.set(steppedBack)
+                        previousThroughput = throughput
+                        continue
+                    }
                     if (hostThrottled.get() || held.get() >= config.maxConnections) continue
                     if (throughput <= 0L) continue
                     if (!throughputImproved && hadThroughputBaseline) {
@@ -1079,6 +1214,7 @@ class SegmentedTransfer @Inject constructor(
                             val nowHeld = held.incrementAndGet()
                             peakConnections.updateAndGet { maxOf(it, nowHeld) }
                             handedOff = true
+                            rampedLastTick = true
                             launchWorker(work, openedFile)
                         }
                     } finally {
@@ -1088,7 +1224,6 @@ class SegmentedTransfer @Inject constructor(
                     }
                 }
             }
-
             while (true) {
                 val running = activeJobs.values.toList()
                 if (running.isEmpty()) break
@@ -1156,14 +1291,13 @@ class SegmentedTransfer @Inject constructor(
             SegmentHandle(splitResult.newRowId, splitResult.index, splitAt, originalEnd, splitAt)
         }
     }
-
     private companion object {
         const val TAG = "SegmentedTransfer"
-        const val MAX_SEGMENT_ATTEMPTS = 4
-        const val MAX_CONSECUTIVE_STALLS = 4
+        const val MAX_SEGMENT_ATTEMPTS = 8
+        const val MAX_CONSECUTIVE_STALLS = 6
         const val MAX_TOTAL_SEGMENTS = 64
         const val WATCHDOG_TICK_MS = 1_000L
-        const val MAX_STALL_CANCELS_PER_TICK = 2
+        const val MAX_STALL_CANCELS_PER_TICK = 3
         const val AUTO_RAMP_SAMPLE_MS = 1_500L
     }
 }

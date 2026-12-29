@@ -361,13 +361,18 @@ class BrowserMediaController @Inject constructor(
     private var serviceStarted: Boolean = false
     private var pendingEndedCleanup: Runnable? = null
 
+    fun isMediaSessionActiveOrPlaying(): Boolean =
+        _mediaState.value?.isPlaying == true || pendingEndedCleanup != null
+
+    fun activeMediaTabKey(): String? =
+        if (isMediaSessionActiveOrPlaying()) activeTabKey else null
+
     fun setEnabled(isEnabled: Boolean) {
         enabled = isEnabled
         if (!isEnabled) {
             stopAndClear(sendJsStop = false)
         }
     }
-
     fun installObserverIfEnabled(webView: WebView?) {
         if (!enabled || webView == null) return
         webView.evaluateJavascript(BrowserMediaBridge.INSTALL_OBSERVER_JS, null)
@@ -443,8 +448,6 @@ class BrowserMediaController @Inject constructor(
                 else -> context.getString(R.string.browser_media_notif_fallback_title)
             }
             val resolvedArtist = jsArtist.ifBlank { hostLabel.ifBlank { "Tylos Browser" } }
-
-            // Strict artwork matching: never leak a previous track's cover onto a new track
             val resolvedArtworkUrl = when {
                 jsArtwork != null -> jsArtwork
                 hasMsMeta -> null

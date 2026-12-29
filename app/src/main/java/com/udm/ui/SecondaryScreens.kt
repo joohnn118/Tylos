@@ -36,6 +36,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -47,7 +49,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -58,27 +63,30 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
-
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
+import com.udm.designsystem.UdmSwitch as Switch
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -95,8 +103,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -104,6 +115,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -111,6 +123,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
@@ -199,16 +212,38 @@ fun ToolsAndFilesScreen(
         stringResource(R.string.tab_theme_studio),
         stringResource(R.string.tab_analytics)
     )
+    val isLightTheme = MaterialTheme.colorScheme.background.luminance() > 0.5f
+    val barShape = RoundedCornerShape(14.dp)
+    val lightShadowTint = Color(0xFF0F172A).copy(alpha = 0.08f)
+    val primary = MaterialTheme.colorScheme.primary
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // Modern 3-Tab Segmented Pill Bar
+        // Bento 3-Tab Segmented Bar (Matched with Floating Dock B)
         Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.40f)),
+            shape = barShape,
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp,
+            border = BorderStroke(
+                1.dp,
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isLightTheme) 0.55f else 0.36f)
+            ),
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 14.dp, vertical = 10.dp)
+                .then(
+                    if (isLightTheme) {
+                        Modifier.shadow(
+                            elevation = 1.5.dp,
+                            shape = barShape,
+                            clip = false,
+                            ambientColor = lightShadowTint,
+                            spotColor = lightShadowTint
+                        )
+                    } else {
+                        Modifier
+                    }
+                )
         ) {
             Row(
                 modifier = Modifier
@@ -221,9 +256,14 @@ fun ToolsAndFilesScreen(
                     val selected = safeTab == index
                     Surface(
                         onClick = { subTab = index },
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent,
-                        shadowElevation = if (selected) 2.dp else 0.dp,
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (selected) {
+                            primary.copy(alpha = if (isLightTheme) 0.14f else 0.18f)
+                        } else {
+                            Color.Transparent
+                        },
+                        tonalElevation = 0.dp,
+                        shadowElevation = 0.dp,
                         modifier = Modifier.weight(1f)
                     ) {
                         Box(
@@ -234,7 +274,7 @@ fun ToolsAndFilesScreen(
                                 text = title,
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = if (selected) primary else MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -243,7 +283,6 @@ fun ToolsAndFilesScreen(
                 }
             }
         }
-
         when (safeTab) {
             0 -> SettingsSection(viewModel)
             1 -> ThemeStudioSection(viewModel)
@@ -251,137 +290,183 @@ fun ToolsAndFilesScreen(
         }
     }
 }
-
-
 @Composable
 private fun AnalyticsSection(viewModel: TylosViewModel) {
     val context = LocalContext.current
-    val totalBytes by viewModel.totalCompletedBytes.collectAsState()
-    val completedCount by viewModel.completedCount.collectAsState()
-    val failedCount by viewModel.failedCount.collectAsState()
-    val peakSpeed by viewModel.peakSpeed.collectAsState()
-    val avgSpeed by viewModel.avgSpeed.collectAsState()
-    val networkUsage by viewModel.networkUsage.collectAsState()
+    val selectedRange by viewModel.analyticsTimeRange.collectAsState()
+    val totalBytes by viewModel.analyticsTotalBytes.collectAsState()
+    val completedCount by viewModel.analyticsCompletedCount.collectAsState()
+    val failedCount by viewModel.analyticsFailedCount.collectAsState()
+    val peakSpeed by viewModel.analyticsPeakSpeed.collectAsState()
+    val avgSpeed by viewModel.analyticsAvgSpeed.collectAsState()
+    val networkUsage by viewModel.analyticsNetworkUsage.collectAsState()
     val allDownloads by viewModel.allDownloads.collectAsState()
     val selectedChartId by viewModel.effectiveChartDownloadId.collectAsState()
     val speedSamples by viewModel.chartSpeedSamples.collectAsState()
-    val lazyEvents = viewModel.pagedEvents.collectAsLazyPagingItems()
-    val settings by viewModel.settings.collectAsState()
     val locale = ContextLocale.of(context)
+    val tokens = TylosTheme.tokens
+    val isLightTheme = MaterialTheme.colorScheme.background.luminance() > 0.5f
+    var showResetConfirm by rememberSaveable { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+            .padding(horizontal = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        contentPadding = PaddingValues(top = 4.dp, bottom = 20.dp)
     ) {
+        item(key = "analytics_range_header") {
+            val rangeShape = RoundedCornerShape(12.dp)
+            val lightShadowTint = Color(0xFF0F172A).copy(alpha = 0.08f)
+            Surface(
+                shape = rangeShape,
+                color = MaterialTheme.colorScheme.surface,
+                tonalElevation = 0.dp,
+                shadowElevation = 0.dp,
+                border = BorderStroke(
+                    1.dp,
+                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isLightTheme) 0.52f else 0.36f)
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(
+                        if (isLightTheme) {
+                            Modifier.shadow(
+                                elevation = 1.5.dp,
+                                shape = rangeShape,
+                                clip = false,
+                                ambientColor = lightShadowTint,
+                                spotColor = lightShadowTint
+                            )
+                        } else {
+                            Modifier
+                        }
+                    )
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val ranges = remember {
+                        listOf(
+                            AnalyticsTimeRange.TODAY to R.string.analytics_range_today,
+                            AnalyticsTimeRange.SEVEN_DAYS to R.string.analytics_range_7d,
+                            AnalyticsTimeRange.THIRTY_DAYS to R.string.analytics_range_30d,
+                            AnalyticsTimeRange.ALL to R.string.analytics_range_all
+                        )
+                    }
+                    ranges.forEach { (range, labelRes) ->
+                        val selected = selectedRange == range
+                        Surface(
+                            onClick = { viewModel.selectAnalyticsTimeRange(range) },
+                            shape = RoundedCornerShape(9.dp),
+                            color = if (selected) {
+                                MaterialTheme.colorScheme.primary.copy(alpha = if (isLightTheme) 0.14f else 0.20f)
+                            } else {
+                                Color.Transparent
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Box(
+                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 7.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = stringResource(labelRes),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (selected) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                UdmCard(modifier = Modifier.weight(1f)) {
-                    Text(
-                        stringResource(R.string.analytics_total_downloaded),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        ByteFormat.format(totalBytes, locale),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = MaterialTheme.colorScheme.primary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                UdmCard(modifier = Modifier.weight(1f)) {
-                    Text(
-                        stringResource(R.string.analytics_peak_speed),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        SpeedFormat.format(peakSpeed, locale),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.ExtraBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
+                AnalyticsBentoStatCard(
+                    label = stringResource(R.string.analytics_total_downloaded),
+                    value = ByteFormat.format(totalBytes, locale),
+                    railColor = MaterialTheme.colorScheme.primary,
+                    valueColor = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.weight(1f)
+                )
+                AnalyticsBentoStatCard(
+                    label = stringResource(R.string.analytics_peak_speed),
+                    value = SpeedFormat.format(peakSpeed, locale),
+                    railColor = tokens.statusColor(DownloadStatus.ACTIVE),
+                    modifier = Modifier.weight(1f)
+                )
             }
         }
 
         item {
+            val nf = LocaleNumbers.integer(locale)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                UdmCard(modifier = Modifier.weight(1f)) {
-                    Text(
-                        stringResource(R.string.analytics_avg_speed),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        SpeedFormat.format(avgSpeed, locale),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.ExtraBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                UdmCard(modifier = Modifier.weight(1f)) {
-                    Text(
-                        stringResource(R.string.analytics_completed_failed),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    val nf = LocaleNumbers.integer(locale)
-                    Text(
-                        BidiText.ltr("${nf.format(completedCount.toLong())} / ${nf.format(failedCount.toLong())}"),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.ExtraBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
+                AnalyticsBentoStatCard(
+                    label = stringResource(R.string.analytics_avg_speed),
+                    value = SpeedFormat.format(avgSpeed, locale),
+                    railColor = MaterialTheme.colorScheme.secondary,
+                    modifier = Modifier.weight(1f)
+                )
+                AnalyticsBentoStatCard(
+                    label = stringResource(R.string.analytics_completed_failed),
+                    value = BidiText.ltr("${nf.format(completedCount.toLong())} / ${nf.format(failedCount.toLong())}"),
+                    railColor = tokens.statusColor(DownloadStatus.COMPLETED),
+                    modifier = Modifier.weight(1f)
+                )
             }
         }
-
-        // Speed History Chart (capped at 300 points)
+        // Speed History Chart (recent active/transferred items + downsampled high-scale plot)
         item {
+            val recentChartItems = remember(allDownloads, selectedChartId) {
+                val base = allDownloads
+                    .filter { it.status == DownloadStatus.ACTIVE || it.downloadedBytes > 0L }
+                    .sortedByDescending { it.finishedAt ?: it.startedAt ?: it.createdAt }
+                    .take(8)
+                    .toMutableList()
+                if (selectedChartId != null && base.none { it.id == selectedChartId }) {
+                    allDownloads.firstOrNull { it.id == selectedChartId }?.let { base.add(0, it) }
+                }
+                if (base.isEmpty()) allDownloads.take(8) else base
+            }
             UdmCard {
                 Text(
                     text = stringResource(R.string.analytics_speed_chart_title),
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold
                 )
-                if (allDownloads.isNotEmpty()) {
+                if (recentChartItems.isNotEmpty()) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        allDownloads.take(10).forEach { item ->
+                        recentChartItems.forEach { item ->
                             FilterChip(
                                 selected = item.id == selectedChartId,
                                 onClick = { viewModel.selectChartDownload(item.id) },
+                                shape = RoundedCornerShape(9.dp),
                                 label = {
                                     Text(
-                                        text = BidiText.auto(item.fileName),
+                                        text = BidiText.auto(formatCompactFileName(item.fileName, 22)),
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.widthIn(max = 140.dp)
+                                        modifier = Modifier.widthIn(max = 156.dp)
                                     )
                                 }
                             )
@@ -397,99 +482,185 @@ private fun AnalyticsSection(viewModel: TylosViewModel) {
                 )
             }
         }
-
         // Network Breakdown (Wi-Fi / Cellular / Ethernet)
         if (networkUsage.isNotEmpty()) {
             val totalNetworkBytes = networkUsage.sumOf { it.totalBytes }.coerceAtLeast(1L)
             item {
                 UdmCard {
-                    Text(stringResource(R.string.analytics_network_split), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    Text(
+                        text = stringResource(R.string.analytics_network_split),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
                     networkUsage.forEach { row ->
                         val fraction = (row.totalBytes.toFloat() / totalNetworkBytes.toFloat()).coerceIn(0f, 1f)
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        val barColor = when (row.networkType) {
+                            NetworkType.WIFI -> MaterialTheme.colorScheme.primary
+                            NetworkType.CELLULAR -> MaterialTheme.colorScheme.secondary
+                            else -> tokens.statusColor(DownloadStatus.ACTIVE)
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(networkTypeLabel(row.networkType))
-                                Text(ByteFormat.format(row.totalBytes, locale), fontWeight = FontWeight.Medium)
+                                Text(
+                                    text = networkTypeLabel(row.networkType),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Text(
+                                    text = ByteFormat.format(row.totalBytes, locale),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
                             }
-                            LinearProgressIndicator(
-                                progress = { fraction },
-                                modifier = Modifier.fillMaxWidth()
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(6.dp)
+                                    .clip(RoundedCornerShape(3.dp))
+                                    .background(barColor.copy(alpha = 0.14f))
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth(fraction)
+                                        .height(6.dp)
+                                        .clip(RoundedCornerShape(3.dp))
+                                        .background(barColor)
+                                )
+                            }
                         }
                     }
                 }
             }
         }
 
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+        item(key = "analytics_reset_footer") {
+            OutlinedButton(
+                onClick = { showResetConfirm = true },
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.35f)),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    contentColor = MaterialTheme.colorScheme.error
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 2.dp)
+                    .height(40.dp)
             ) {
                 Text(
-                    text = stringResource(R.string.analytics_event_log),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold
+                    text = stringResource(R.string.action_reset),
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold
                 )
-                if (lazyEvents.itemCount > 0) {
-                    TextButton(onClick = { viewModel.clearEventLog() }) {
-                        Text(stringResource(R.string.action_clear))
-                    }
-                }
-            }
-        }
-
-        if (lazyEvents.itemCount == 0) {
-            item {
-                Text(
-                    text = stringResource(R.string.analytics_no_events),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        } else {
-            items(
-                count = lazyEvents.itemCount,
-                key = { index -> lazyEvents.peek(index)?.id ?: "event_$index" }
-            ) { index ->
-                val ev = lazyEvents[index]
-                if (ev != null) {
-                    UdmCard {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            val statusSuffix = ev.httpStatus?.let { " (${LatinText.httpStatus(it)})" }.orEmpty()
-                            Text(
-                                text = BidiText.ltr("#${ev.downloadId} • ${ev.type}$statusSuffix"),
-                                fontWeight = FontWeight.SemiBold,
-                                style = MaterialTheme.typography.bodyMedium
-                            )
-                            Text(
-                                text = UdmDateFormatter.dateTime(context, ev.timestamp, settings.calendarSystem),
-                                style = MaterialTheme.typography.bodySmall
-                            )
-                        }
-                        ev.message?.let { msg ->
-                            Text(
-                                text = BidiText.ltr(msg),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (ev.errorClass != null) MaterialTheme.colorScheme.error
-                                else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                }
             }
         }
     }
+    if (showResetConfirm) {
+        AlertDialog(
+            onDismissRequest = { showResetConfirm = false },
+            shape = RoundedCornerShape(18.dp),
+            title = { Text(stringResource(R.string.analytics_reset_title)) },
+            text = { Text(stringResource(R.string.analytics_reset_desc)) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.resetAnalyticsStats()
+                        showResetConfirm = false
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    )
+                ) {
+                    Text(stringResource(R.string.action_reset))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showResetConfirm = false }) {
+                    Text(stringResource(R.string.common_cancel))
+                }
+            }
+        )
+    }
 }
 
+@Composable
+private fun AnalyticsBentoStatCard(
+    label: String,
+    value: String,
+    railColor: Color,
+    valueColor: Color = MaterialTheme.colorScheme.onSurface,
+    modifier: Modifier = Modifier
+) {
+    val tokens = TylosTheme.tokens
+    val isLightTheme = MaterialTheme.colorScheme.background.luminance() > 0.5f
+    val cardShape = RoundedCornerShape(tokens.cardCornerRadius)
+    val lightShadowTint = Color(0xFF0F172A).copy(alpha = 0.08f)
+
+    Surface(
+        shape = cardShape,
+        color = MaterialTheme.colorScheme.surface,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.42f)),
+        modifier = modifier
+            .then(
+                if (isLightTheme) {
+                    Modifier.shadow(
+                        elevation = 1.5.dp,
+                        shape = cardShape,
+                        clip = false,
+                        ambientColor = lightShadowTint,
+                        spotColor = lightShadowTint
+                    )
+                } else {
+                    Modifier
+                }
+            )
+            .clip(cardShape)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .drawWithContent {
+                    drawContent()
+                    val railWidth = 3.5.dp.toPx()
+                    val railLeft = if (layoutDirection == LayoutDirection.Rtl) {
+                        size.width - railWidth
+                    } else {
+                        0f
+                    }
+                    drawRect(
+                        color = railColor,
+                        topLeft = Offset(railLeft, 0f),
+                        size = Size(railWidth, size.height)
+                    )
+                }
+                .padding(start = 15.dp, end = 12.dp, top = 11.dp, bottom = 11.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = value,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.ExtraBold,
+                color = valueColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
 @Composable
 private fun SpeedLineChart(
     samples: List<SpeedSampleEntity>,
@@ -513,8 +684,32 @@ private fun SpeedLineChart(
         return
     }
 
+    val plotSeries = remember(capped) {
+        val targetBuckets = 72
+        if (capped.size <= targetBuckets) {
+            capped.map { it.bytesPerSecond }
+        } else {
+            val out = ArrayList<Long>(targetBuckets)
+            val step = capped.size.toDouble() / targetBuckets.toDouble()
+            for (b in 0 until targetBuckets) {
+                val from = (b * step).toInt().coerceIn(0, capped.lastIndex)
+                val to = (((b + 1) * step).toInt()).coerceIn(from + 1, capped.size)
+                var sum = 0L
+                for (k in from until to) {
+                    sum += capped[k].bytesPerSecond
+                }
+                out.add(sum / (to - from).coerceAtLeast(1))
+            }
+            out
+        }
+    }
+
     val maxBps = remember(capped) {
         capped.maxOf { it.bytesPerSecond }.coerceAtLeast(1L)
+    }
+    val avgBps = remember(capped) {
+        val nonZero = capped.filter { it.bytesPerSecond > 0L }
+        if (nonZero.isEmpty()) 0L else nonZero.sumOf { it.bytesPerSecond } / nonZero.size
     }
     val lineColor = MaterialTheme.colorScheme.primary
     val gridColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
@@ -527,13 +722,16 @@ private fun SpeedLineChart(
             Text(
                 text = SpeedFormat.format(maxBps, locale),
                 style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Medium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            Text(
-                text = BidiText.ltr("${capped.size} pts"),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            if (avgBps > 0L) {
+                Text(
+                    text = "${stringResource(R.string.analytics_avg_speed)}: ${SpeedFormat.format(avgBps, locale)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
         Canvas(modifier = modifier) {
             val w = size.width
@@ -554,13 +752,13 @@ private fun SpeedLineChart(
                 )
             }
 
-            val stepX = w / (capped.size - 1).coerceAtLeast(1)
+            val stepX = w / (plotSeries.size - 1).coerceAtLeast(1)
             val linePath = Path()
             val fillPath = Path()
 
-            capped.forEachIndexed { idx, sample ->
+            plotSeries.forEachIndexed { idx, bps ->
                 val x = idx * stepX
-                val ratio = (sample.bytesPerSecond.toFloat() / maxBps.toFloat()).coerceIn(0f, 1f)
+                val ratio = (bps.toFloat() / maxBps.toFloat()).coerceIn(0f, 1f)
                 val y = padTop + plotH * (1f - ratio)
                 if (idx == 0) {
                     linePath.moveTo(x, y)
@@ -570,12 +768,11 @@ private fun SpeedLineChart(
                     linePath.lineTo(x, y)
                     fillPath.lineTo(x, y)
                 }
-                if (idx == capped.lastIndex) {
+                if (idx == plotSeries.lastIndex) {
                     fillPath.lineTo(x, padTop + plotH)
                     fillPath.close()
                 }
             }
-
             drawPath(
                 path = fillPath,
                 brush = Brush.verticalGradient(
@@ -731,7 +928,6 @@ private fun ThemeStudioSection(viewModel: TylosViewModel) {
                 }
             }
         }
-
         // Studio Sub-Tabs Capsule
         item(key = "theme_studio_tabs") {
             Row(
@@ -742,12 +938,12 @@ private fun ThemeStudioSection(viewModel: TylosViewModel) {
                     val selected = studioTab == idx
                     Surface(
                         onClick = { studioTab = idx },
-                        shape = RoundedCornerShape(14.dp),
-                        color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.40f),
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
                         border = BorderStroke(
                             1.dp,
                             if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
-                            else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.40f)
+                            else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
                         ),
                         modifier = Modifier.weight(1f)
                     ) {
@@ -796,37 +992,111 @@ private fun ThemeStudioSection(viewModel: TylosViewModel) {
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.SemiBold
                         )
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            ThemeTokens.builtInPresets.forEach { preset ->
-                                FilterChip(
-                                    selected = settings.activeThemeId == preset.id,
-                                    onClick = {
-                                        viewModel.applyThemeProfile(preset.id)
-                                        draftTokens = preset.tokens.copy(
-                                            density = draftTokens.density,
-                                            animationLevel = draftTokens.animationLevel,
-                                            cornerStyle = draftTokens.cornerStyle,
-                                            progressStyle = draftTokens.progressStyle,
-                                            fontScale = draftTokens.fontScale,
-                                            usePersianFont = draftTokens.usePersianFont
-                                        )
-                                    },
-                                    label = { Text(if (isFa) preset.nameFa else preset.nameEn) },
-                                    leadingIcon = {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(14.dp)
-                                                .clip(CircleShape)
-                                                .background(ThemeTokens.parseColor(preset.tokens.primaryHex))
-                                        )
+                            ThemeTokens.builtInPresets.chunked(2).forEach { rowPresets ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    rowPresets.forEach { preset ->
+                                        val isSelected = settings.activeThemeId == preset.id
+                                        val bgCol = ThemeTokens.parseColor(preset.tokens.backgroundHex)
+                                        val surfCol = ThemeTokens.parseColor(preset.tokens.surfaceHex)
+                                        val priCol = ThemeTokens.parseColor(preset.tokens.primaryHex)
+                                        val secCol = ThemeTokens.parseColor(preset.tokens.secondaryHex)
+                                        val textCol = ThemeTokens.parseColor(preset.tokens.textPrimaryHex)
+
+                                        Surface(
+                                            onClick = {
+                                                viewModel.applyThemeProfile(preset.id)
+                                                draftTokens = preset.tokens.copy(
+                                                    density = draftTokens.density,
+                                                    animationLevel = draftTokens.animationLevel,
+                                                    cornerStyle = draftTokens.cornerStyle,
+                                                    progressStyle = draftTokens.progressStyle,
+                                                    fontScale = draftTokens.fontScale,
+                                                    usePersianFont = draftTokens.usePersianFont
+                                                )
+                                            },
+                                            shape = RoundedCornerShape(14.dp),
+                                            color = bgCol,
+                                            tonalElevation = 0.dp,
+                                            shadowElevation = 0.dp,
+                                            border = BorderStroke(
+                                                width = if (isSelected) 2.dp else 1.dp,
+                                                color = if (isSelected) priCol else textCol.copy(alpha = 0.18f)
+                                            ),
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(10.dp),
+                                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .size(16.dp)
+                                                                .clip(CircleShape)
+                                                                .background(priCol)
+                                                        )
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .size(16.dp)
+                                                                .clip(CircleShape)
+                                                                .background(secCol)
+                                                        )
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .size(16.dp)
+                                                                .clip(CircleShape)
+                                                                .background(surfCol)
+                                                                .border(1.dp, textCol.copy(alpha = 0.25f), CircleShape)
+                                                        )
+                                                    }
+                                                    if (isSelected) {
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .size(18.dp)
+                                                                .clip(CircleShape)
+                                                                .background(priCol),
+                                                            contentAlignment = Alignment.Center
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = Icons.Default.Check,
+                                                                contentDescription = null,
+                                                                tint = ThemeTokens.autoOnColor(priCol),
+                                                                modifier = Modifier.size(12.dp)
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                                Text(
+                                                    text = if (isFa) preset.nameFa else preset.nameEn,
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
+                                                    color = textCol,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
                                     }
-                                )
+                                    if (rowPresets.size == 1) {
+                                        Spacer(Modifier.weight(1f))
+                                    }
+                                }
                             }
                         }
-
                         OutlinedButton(
                             onClick = {
                                 viewModel.resetToDefaultTheme()
@@ -1420,8 +1690,10 @@ private fun SettingsSection(viewModel: TylosViewModel) {
         if (settings.pauseBelowBatteryPercent > 0) add(stringResource(R.string.settings_battery_guard_short))
         if (settings.clipboardMonitorEnabled) add(stringResource(R.string.settings_clipboard_short))
         if (settings.autoCloseOnComplete) add(stringResource(R.string.settings_clean_exit_short))
+        if (settings.completionSoundEnabled || settings.completionVibrateEnabled) {
+            add(stringResource(R.string.settings_completion_alerts_short))
+        }
     }.joinToString(" • ").ifEmpty { stringResource(R.string.settings_group_automation_idle) }
-
     val torrentEncryptionLabel = stringResource(
         when (settings.torrentEncryptionMode.uppercase(Locale.US)) {
             "FORCE" -> R.string.settings_torrent_encryption_force
@@ -1491,13 +1763,21 @@ private fun SettingsSection(viewModel: TylosViewModel) {
                         }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = {
-                            folderPicker.launch(settings.defaultDestinationTreeUri?.let { Uri.parse(it) })
-                        }) {
+                        Button(
+                            onClick = {
+                                folderPicker.launch(settings.defaultDestinationTreeUri?.let { Uri.parse(it) })
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
+                            modifier = Modifier.height(38.dp)
+                        ) {
                             Text(stringResource(R.string.settings_destination_choose))
                         }
                         if (settings.defaultDestinationTreeUri != null) {
-                            TextButton(onClick = { viewModel.setDefaultDestination(null) }) {
+                            TextButton(
+                                onClick = { viewModel.setDefaultDestination(null) },
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
                                 Text(stringResource(R.string.action_reset))
                             }
                         }
@@ -1865,33 +2145,29 @@ private fun SettingsSection(viewModel: TylosViewModel) {
                             )
                         }
                     }
-
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalAlignment = Alignment.Bottom
                     ) {
-                        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                            OutlinedTextField(
-                                value = speedLimitInput,
-                                onValueChange = { speedLimitInput = it.filter { c -> c.isDigit() } },
-                                label = {
-                                    Text(
-                                        text = stringResource(R.string.settings_global_speed_limit),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                },
-                                shape = RoundedCornerShape(14.dp),
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                singleLine = true,
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                        Button(onClick = {
-                            viewModel.setGlobalSpeedLimitKbps(speedLimitInput.toLongOrNull() ?: 0L)
-                            viewModel.showBanner(speedLimitSavedMsg)
-                        }) {
+                        CompactSettingsInput(
+                            value = speedLimitInput,
+                            onValueChange = { speedLimitInput = it.filter { c -> c.isDigit() } },
+                            label = stringResource(R.string.settings_global_speed_limit),
+                            placeholder = "0",
+                            ltr = true,
+                            keyboardType = KeyboardType.Number,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Button(
+                            onClick = {
+                                viewModel.setGlobalSpeedLimitKbps(speedLimitInput.toLongOrNull() ?: 0L)
+                                viewModel.showBanner(speedLimitSavedMsg)
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
+                            modifier = Modifier.height(40.dp)
+                        ) {
                             Text(stringResource(R.string.action_save))
                         }
                     }
@@ -1970,9 +2246,62 @@ private fun SettingsSection(viewModel: TylosViewModel) {
                             onCheckedChange = { viewModel.setAutoCloseOnComplete(it) }
                         )
                     }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 8.dp)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.settings_completion_sound_title),
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = stringResource(R.string.settings_completion_sound_desc),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = settings.completionSoundEnabled,
+                            onCheckedChange = { viewModel.setCompletionSoundEnabled(it) }
+                        )
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 8.dp)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.settings_completion_vibrate_title),
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = stringResource(R.string.settings_completion_vibrate_desc),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = settings.completionVibrateEnabled,
+                            onCheckedChange = { viewModel.setCompletionVibrateEnabled(it) }
+                        )
+                    }
                 }
                 DataCapCard(
-
                     viewModel = viewModel,
                     settings = settings
                 )
@@ -2109,26 +2438,6 @@ private fun SettingsSection(viewModel: TylosViewModel) {
                     }
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        text = stringResource(R.string.settings_log_retention_title),
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        LogRetentionPolicy.entries.forEach { policy ->
-                            FilterChip(
-                                selected = settings.logRetentionPolicy == policy,
-                                onClick = { viewModel.setLogRetention(policy) },
-                                label = { Text(logRetentionLabel(policy)) }
-                            )
-                        }
-                    }
-
-                    Spacer(Modifier.height(6.dp))
-
-                    Text(
                         text = stringResource(R.string.settings_backup_restore),
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold
@@ -2184,11 +2493,10 @@ private fun SettingsSection(viewModel: TylosViewModel) {
                         Text(stringResource(R.string.backup_paste_json))
                     }
                 }
-
                 BatteryReliabilityCard()
                 OemGuidanceCard()
                 DiagnosticsCard(settings = settings)
-                AboutCard()
+                AboutCard(viewModel = viewModel)
             }
         }
     }
@@ -2227,7 +2535,6 @@ private fun SettingsSection(viewModel: TylosViewModel) {
         )
     }
 }
-
 @Composable
 private fun SettingsCategoryAccordion(
     title: String,
@@ -2236,33 +2543,66 @@ private fun SettingsCategoryAccordion(
     onToggle: () -> Unit,
     content: @Composable ColumnScope.() -> Unit
 ) {
+    val isLightTheme = MaterialTheme.colorScheme.background.luminance() > 0.5f
+    val lightShadowTint = Color(0xFF0F172A).copy(alpha = 0.08f)
     val chevronRotation by animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
         label = "settingsGroupChevron"
     )
-    val borderColor = if (expanded) {
-        MaterialTheme.colorScheme.primary.copy(alpha = 0.40f)
+    val railColor = if (expanded) {
+        MaterialTheme.colorScheme.primary
     } else {
-        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.72f)
+    }
+    val borderColor = if (expanded) {
+        MaterialTheme.colorScheme.primary.copy(alpha = 0.42f)
+    } else {
+        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.48f)
     }
     val accordionShape = RoundedCornerShape(TylosTheme.tokens.cardCornerRadius)
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Surface(
             onClick = onToggle,
             shape = accordionShape,
-            color = if (expanded) {
-                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f)
-            } else {
-                MaterialTheme.colorScheme.surface
-            },
-            tonalElevation = if (expanded) 2.dp else 1.dp,
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp,
             border = BorderStroke(1.dp, borderColor),
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(
+                    if (isLightTheme) {
+                        Modifier.shadow(
+                            elevation = 1.5.dp,
+                            shape = accordionShape,
+                            clip = false,
+                            ambientColor = lightShadowTint,
+                            spotColor = lightShadowTint
+                        )
+                    } else {
+                        Modifier
+                    }
+                )
+                .clip(accordionShape)
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                    .drawWithContent {
+                        drawContent()
+                        val railWidth = 3.5.dp.toPx()
+                        val railLeft = if (layoutDirection == LayoutDirection.Rtl) {
+                            size.width - railWidth
+                        } else {
+                            0f
+                        }
+                        drawRect(
+                            color = railColor,
+                            topLeft = Offset(railLeft, 0f),
+                            size = Size(railWidth, size.height)
+                        )
+                    }
+                    .padding(start = 16.dp, end = 12.dp, top = 12.dp, bottom = 12.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -2286,14 +2626,25 @@ private fun SettingsCategoryAccordion(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                Icon(
-                    imageVector = Icons.Default.KeyboardArrowDown,
-                    contentDescription = null,
-                    tint = if (expanded) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                Box(
                     modifier = Modifier
-                        .size(22.dp)
-                        .rotate(chevronRotation)
-                )
+                        .size(28.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(
+                            if (expanded) MaterialTheme.colorScheme.primary.copy(alpha = 0.13f)
+                            else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.50f)
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.KeyboardArrowDown,
+                        contentDescription = null,
+                        tint = if (expanded) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .size(19.dp)
+                            .rotate(chevronRotation)
+                    )
+                }
             }
         }
         AnimatedVisibility(
@@ -2309,7 +2660,6 @@ private fun SettingsCategoryAccordion(
         }
     }
 }
-
 @EntryPoint
 @InstallIn(SingletonComponent::class)
 interface HardeningEntryPoint {
@@ -2570,10 +2920,11 @@ private fun DiagnosticInfoRow(label: String, value: String) {
         )
     }
 }
-
 @Composable
-private fun AboutCard() {
+private fun AboutCard(viewModel: TylosViewModel) {
     val context = LocalContext.current
+    val locale = ContextLocale.of(context)
+    val updateState by viewModel.appUpdateState.collectAsState()
     val versionName = remember {
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -2589,17 +2940,144 @@ private fun AboutCard() {
     }
 
     UdmCard {
-        Text(
-            text = stringResource(R.string.about_title),
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.Bold
-        )
-        Text(
-            text = stringResource(R.string.about_version, BidiText.ltr(versionName)),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.primary,
-            fontWeight = FontWeight.SemiBold
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = stringResource(R.string.about_title),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = stringResource(R.string.about_version, BidiText.ltr(versionName)),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+            OutlinedButton(
+                onClick = { viewModel.checkForAppUpdate() },
+                enabled = updateState !is AppUpdateUiState.Checking,
+                shape = RoundedCornerShape(10.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                modifier = Modifier.height(34.dp)
+            ) {
+                if (updateState is AppUpdateUiState.Checking) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(14.dp),
+                        strokeWidth = 2.dp
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = stringResource(R.string.update_checking),
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                } else {
+                    Text(
+                        text = stringResource(R.string.update_check_action),
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                }
+            }
+        }
+
+        when (val st = updateState) {
+            is AppUpdateUiState.UpToDate -> {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = stringResource(R.string.update_up_to_date, BidiText.ltr(st.currentVersion)),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                    )
+                }
+            }
+            is AppUpdateUiState.Available -> {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        val sizeSuffix = if (st.apkSizeBytes > 0L) {
+                            " • ${ByteFormat.format(st.apkSizeBytes, locale)}"
+                        } else ""
+                        Text(
+                            text = "${stringResource(R.string.update_available_title, BidiText.ltr(st.latestVersion))}$sizeSuffix",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        if (st.releaseNotes.isNotBlank()) {
+                            Text(
+                                text = st.releaseNotes,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 5,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (!st.apkUrl.isNullOrBlank()) {
+                                Button(
+                                    onClick = { viewModel.downloadAppUpdate(st.apkUrl, st.apkFileName) },
+                                    shape = RoundedCornerShape(10.dp),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(36.dp)
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.update_download_action),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    runCatching {
+                                        context.startActivity(
+                                            Intent(Intent.ACTION_VIEW, Uri.parse(st.releasePageUrl))
+                                        )
+                                    }
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                modifier = Modifier.height(36.dp)
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.update_open_github),
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            is AppUpdateUiState.Error -> {
+                Text(
+                    text = st.message,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
+            else -> Unit
+        }
         Text(
             text = stringResource(R.string.about_privacy_header),
             style = MaterialTheme.typography.labelLarge,
@@ -2706,7 +3184,6 @@ private fun SmartOrganizationCard(
                 onCheckedChange = { viewModel.setFolderRoutingEnabled(it) }
             )
         }
-
         if (settings.folderRoutingEnabled) {
             Text(
                 text = stringResource(
@@ -2715,6 +3192,32 @@ private fun SmartOrganizationCard(
                 ),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.primary
+            )
+        }
+
+        HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+
+        // Optional Related Downloads Grouping (default OFF)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                Text(
+                    text = stringResource(R.string.settings_group_related_title),
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium
+                )
+                Text(
+                    text = stringResource(R.string.settings_group_related_desc),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Switch(
+                checked = settings.groupRelatedDownloads,
+                onCheckedChange = { viewModel.setGroupRelatedDownloads(it) }
             )
         }
 
@@ -3473,40 +3976,26 @@ private fun TorrentSettingsCard(
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
+            verticalAlignment = Alignment.Bottom
         ) {
-            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                OutlinedTextField(
-                    value = dlLimitInput,
-                    onValueChange = { dlLimitInput = it.filter { c -> c.isDigit() } },
-                    label = {
-                        Text(
-                            text = stringResource(R.string.settings_torrent_dl_limit),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    },
-                    shape = RoundedCornerShape(14.dp),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true,
-                    modifier = Modifier.weight(1f)
-                )
-                OutlinedTextField(
-                    value = ulLimitInput,
-                    onValueChange = { ulLimitInput = it.filter { c -> c.isDigit() } },
-                    label = {
-                        Text(
-                            text = stringResource(R.string.settings_torrent_ul_limit),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    },
-                    shape = RoundedCornerShape(14.dp),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true,
-                    modifier = Modifier.weight(1f)
-                )
-            }
+            CompactSettingsInput(
+                value = dlLimitInput,
+                onValueChange = { dlLimitInput = it.filter { c -> c.isDigit() } },
+                label = stringResource(R.string.settings_torrent_dl_limit),
+                placeholder = "0",
+                ltr = true,
+                keyboardType = KeyboardType.Number,
+                modifier = Modifier.weight(1f)
+            )
+            CompactSettingsInput(
+                value = ulLimitInput,
+                onValueChange = { ulLimitInput = it.filter { c -> c.isDigit() } },
+                label = stringResource(R.string.settings_torrent_ul_limit),
+                placeholder = "0",
+                ltr = true,
+                keyboardType = KeyboardType.Number,
+                modifier = Modifier.weight(1f)
+            )
         }
 
         Button(
@@ -3515,206 +4004,455 @@ private fun TorrentSettingsCard(
                 viewModel.setTorrentUploadSpeedLimitKbps(ulLimitInput.toLongOrNull() ?: 0L)
                 viewModel.showBanner(savedMsg)
             },
-            modifier = Modifier.fillMaxWidth()
+            shape = RoundedCornerShape(10.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(40.dp)
         ) {
             Text(stringResource(R.string.settings_torrent_save_limits))
         }
     }
 }
 @Composable
-private fun SiteProfilesCard(viewModel: TylosViewModel, settings: com.udm.data.AppSettings) {
-    var host by rememberSaveable { mutableStateOf("") }
-    var connections by rememberSaveable { mutableStateOf("0") }
-    var speed by rememberSaveable { mutableStateOf("") }
-    var wifiOnly by rememberSaveable { mutableStateOf(false) }
-    var bypassProxy by rememberSaveable { mutableStateOf(false) }
-    var userAgent by rememberSaveable { mutableStateOf("") }
-    var referer by rememberSaveable { mutableStateOf("") }
-    var authUsername by rememberSaveable { mutableStateOf("") }
-    var authPassword by remember { mutableStateOf("") }
-    val profiles = remember(settings.siteProfilesJson) { SiteProfileCodec.decode(settings.siteProfilesJson) }
-    val normalizedHost = remember(host) { SiteProfileCodec.normalizeHost(host) }
-    val editingHasSavedPassword = remember(profiles, normalizedHost) {
-        normalizedHost.isNotBlank() && profiles.firstOrNull { it.host == normalizedHost }?.encryptedAuthPassword != null
+private fun CompactSettingsInput(
+    value: String,
+    onValueChange: (String) -> Unit,
+    label: String,
+    placeholder: String = "",
+    supportingHint: String? = null,
+    ltr: Boolean = false,
+    keyboardType: KeyboardType = KeyboardType.Text,
+    isPassword: Boolean = false,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            fontWeight = FontWeight.Medium,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+        val boxContent: @Composable () -> Unit = {
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(
+                    1.dp,
+                    if (value.isNotEmpty()) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                    else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(40.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 10.dp),
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    if (value.isEmpty() && placeholder.isNotEmpty()) {
+                        Text(
+                            text = placeholder,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    BasicTextField(
+                        value = value,
+                        onValueChange = onValueChange,
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodySmall.copy(
+                            color = MaterialTheme.colorScheme.onSurface
+                        ),
+                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                        keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
+                        visualTransformation = if (isPassword) PasswordVisualTransformation() else VisualTransformation.None,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+        }
+        if (ltr) {
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                boxContent()
+            }
+        } else {
+            boxContent()
+        }
+        if (!supportingHint.isNullOrBlank()) {
+            Text(
+                text = supportingHint,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
     }
-    val fieldShape = RoundedCornerShape(14.dp)
+}
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SiteProfilesCard(viewModel: TylosViewModel, settings: com.udm.data.AppSettings) {
+    val context = LocalContext.current
+    val locale = ContextLocale.of(context)
+    val profiles = remember(settings.siteProfilesJson) { SiteProfileCodec.decode(settings.siteProfilesJson) }
+    var showEditorSheet by rememberSaveable { mutableStateOf(false) }
+    var editingHostKey by rememberSaveable { mutableStateOf<String?>(null) }
+
+    val editingProfile = remember(profiles, editingHostKey) {
+        editingHostKey?.let { key -> profiles.firstOrNull { it.host == key } }
+    }
 
     UdmCard {
-        Text(stringResource(R.string.site_profiles_title), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-        Text(
-            stringResource(R.string.site_profiles_description),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        profiles.forEach { profile ->
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    TextButton(onClick = {
-                        host = profile.host
-                        connections = profile.maxConnections.toString()
-                        speed = if (profile.speedLimitBytesPerSecond > 0) (profile.speedLimitBytesPerSecond / 1024L).toString() else ""
-                        wifiOnly = profile.wifiOnly
-                        bypassProxy = profile.bypassProxy
-                        userAgent = profile.userAgent
-                        referer = profile.referer
-                        authUsername = profile.authUsername
-                        authPassword = ""
-                    }) { Text(LatinText.host(profile.host)) }
-                    TextButton(onClick = { viewModel.deleteSiteProfile(profile.host) }) {
-                        Text(stringResource(R.string.action_delete), color = MaterialTheme.colorScheme.error)
+                Text(
+                    text = stringResource(R.string.site_profiles_title),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = stringResource(R.string.site_profiles_description),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            FilledTonalButton(
+                onClick = {
+                    editingHostKey = null
+                    showEditorSheet = true
+                },
+                shape = RoundedCornerShape(10.dp),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                modifier = Modifier.height(34.dp)
+            ) {
+                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    text = stringResource(R.string.action_add),
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+
+        if (profiles.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                profiles.forEach { profile ->
+                    val summaryParts = buildList {
+                        if (profile.maxConnections > 0) {
+                            add(
+                                stringResource(
+                                    R.string.add_advanced_summary,
+                                    LocaleNumbers.integer(locale).format(profile.maxConnections.toLong())
+                                )
+                            )
+                        }
+                        if (profile.speedLimitBytesPerSecond > 0L) {
+                            add(SpeedFormat.format(profile.speedLimitBytesPerSecond, locale))
+                        }
+                        if (profile.wifiOnly) {
+                            add(stringResource(R.string.network_type_wifi))
+                        }
+                        if (profile.bypassProxy) {
+                            add(stringResource(R.string.add_proxy_direct))
+                        }
+                    }
+                    Surface(
+                        onClick = {
+                            editingHostKey = profile.host
+                            showEditorSheet = true
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 6.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = LatinText.host(profile.host),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (summaryParts.isNotEmpty()) {
+                                    Text(
+                                        text = summaryParts.joinToString(" • "),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            IconButton(
+                                onClick = { viewModel.deleteSiteProfile(profile.host) },
+                                modifier = Modifier.size(34.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Delete,
+                                    contentDescription = stringResource(R.string.action_delete),
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
                     }
                 }
             }
         }
-        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-            OutlinedTextField(
-                value = host,
-                onValueChange = { host = it.trim() },
-                label = {
-                    Text(
-                        text = stringResource(R.string.site_profile_host),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                },
-                shape = fieldShape,
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.Top
-            ) {
-                OutlinedTextField(
-                    value = connections,
-                    onValueChange = { connections = it.filter(Char::isDigit).take(2) },
-                    label = {
-                        Text(
-                            text = stringResource(R.string.site_profile_connections),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    },
-                    shape = fieldShape,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true,
-                    modifier = Modifier.weight(1f)
-                )
-                OutlinedTextField(
-                    value = speed,
-                    onValueChange = { speed = it.filter(Char::isDigit).take(10) },
-                    label = {
-                        Text(
-                            text = stringResource(R.string.site_profile_speed_kbps),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    },
-                    shape = fieldShape,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true,
-                    modifier = Modifier.weight(1f)
-                )
-            }
-        }
-        SiteProfileSwitchRow(stringResource(R.string.site_profile_wifi_only), wifiOnly) { wifiOnly = it }
-        SiteProfileSwitchRow(stringResource(R.string.site_profile_bypass_proxy), bypassProxy) { bypassProxy = it }
-        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-            OutlinedTextField(
-                value = userAgent,
-                onValueChange = { userAgent = it.take(1024) },
-                label = {
-                    Text(
-                        text = stringResource(R.string.site_profile_user_agent),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                },
-                shape = fieldShape,
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-            OutlinedTextField(
-                value = referer,
-                onValueChange = { referer = it.take(2048) },
-                label = {
-                    Text(
-                        text = stringResource(R.string.site_profile_referer),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                },
-                shape = fieldShape,
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-            OutlinedTextField(
-                value = authUsername,
-                onValueChange = { authUsername = it.take(256) },
-                label = {
-                    Text(
-                        text = stringResource(R.string.site_profile_auth_username),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                },
-                shape = fieldShape,
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-            OutlinedTextField(
-                value = authPassword,
-                onValueChange = { authPassword = it },
-                label = {
-                    Text(
-                        text = stringResource(R.string.site_profile_auth_password),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                },
-                supportingText = if (editingHasSavedPassword && authPassword.isEmpty()) {
-                    { Text(stringResource(R.string.proxy_password_saved_hint)) }
-                } else {
-                    null
-                },
-                shape = fieldShape,
-                visualTransformation = PasswordVisualTransformation(),
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
+    }
+
+    if (showEditorSheet) {
+        val sheetKey = editingProfile?.host ?: "__new__"
+        var host by remember(sheetKey) { mutableStateOf(editingProfile?.host.orEmpty()) }
+        var connections by remember(sheetKey) { mutableStateOf((editingProfile?.maxConnections ?: 0).toString()) }
+        var speed by remember(sheetKey) {
+            mutableStateOf(
+                editingProfile?.speedLimitBytesPerSecond?.takeIf { it > 0L }?.let { (it / 1024L).toString() }.orEmpty()
             )
         }
-        Button(
-            onClick = {
-                viewModel.saveSiteProfile(
-                    host,
-                    connections.toIntOrNull() ?: 0,
-                    speed.toLongOrNull() ?: 0L,
-                    wifiOnly,
-                    bypassProxy,
-                    userAgent,
-                    referer,
-                    authUsername,
-                    authPassword
-                )
-                authPassword = ""
-            },
-            modifier = Modifier.fillMaxWidth()
+        var wifiOnly by remember(sheetKey) { mutableStateOf(editingProfile?.wifiOnly == true) }
+        var bypassProxy by remember(sheetKey) { mutableStateOf(editingProfile?.bypassProxy == true) }
+        var userAgent by remember(sheetKey) { mutableStateOf(editingProfile?.userAgent.orEmpty()) }
+        var referer by remember(sheetKey) { mutableStateOf(editingProfile?.referer.orEmpty()) }
+        var authUsername by remember(sheetKey) { mutableStateOf(editingProfile?.authUsername.orEmpty()) }
+        var authPassword by remember(sheetKey) { mutableStateOf("") }
+        var showAdvancedFields by remember(sheetKey) {
+            mutableStateOf(
+                editingProfile != null && (
+                        editingProfile.userAgent.isNotBlank() ||
+                                editingProfile.referer.isNotBlank() ||
+                                editingProfile.authUsername.isNotBlank()
+                        )
+            )
+        }
+
+        val normalizedHost = remember(host) { SiteProfileCodec.normalizeHost(host) }
+        val editingHasSavedPassword = remember(profiles, normalizedHost) {
+            normalizedHost.isNotBlank() && profiles.firstOrNull { it.host == normalizedHost }?.encryptedAuthPassword != null
+        }
+        val advRotation by animateFloatAsState(
+            targetValue = if (showAdvancedFields) 180f else 0f,
+            label = "siteProfileSheetAdvChevron"
+        )
+
+        ModalBottomSheet(
+            onDismissRequest = { showEditorSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
         ) {
-            Text(stringResource(R.string.site_profile_save))
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .imePadding()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 18.dp)
+                    .padding(bottom = 18.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = stringResource(R.string.site_profiles_title),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                    IconButton(
+                        onClick = { showEditorSheet = false },
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = stringResource(R.string.common_close),
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+
+                CompactSettingsInput(
+                    value = host,
+                    onValueChange = { host = it.trim() },
+                    label = stringResource(R.string.site_profile_host),
+                    placeholder = "example.com",
+                    ltr = true
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.Bottom
+                ) {
+                    CompactSettingsInput(
+                        value = connections,
+                        onValueChange = { connections = it.filter(Char::isDigit).take(2) },
+                        label = stringResource(R.string.site_profile_connections),
+                        placeholder = "0",
+                        ltr = true,
+                        keyboardType = KeyboardType.Number,
+                        modifier = Modifier.weight(1f)
+                    )
+                    CompactSettingsInput(
+                        value = speed,
+                        onValueChange = { speed = it.filter(Char::isDigit).take(10) },
+                        label = stringResource(R.string.site_profile_speed_kbps),
+                        placeholder = "0",
+                        ltr = true,
+                        keyboardType = KeyboardType.Number,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                SiteProfileSwitchRow(stringResource(R.string.site_profile_wifi_only), wifiOnly) { wifiOnly = it }
+                SiteProfileSwitchRow(stringResource(R.string.site_profile_bypass_proxy), bypassProxy) { bypassProxy = it }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { showAdvancedFields = !showAdvancedFields }
+                        .padding(vertical = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = stringResource(R.string.site_profile_advanced_toggle),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Icon(
+                        imageVector = Icons.Default.KeyboardArrowDown,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .size(18.dp)
+                            .rotate(advRotation)
+                    )
+                }
+
+                AnimatedVisibility(
+                    visible = showAdvancedFields,
+                    enter = fadeIn() + expandVertically(),
+                    exit = fadeOut() + shrinkVertically()
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        CompactSettingsInput(
+                            value = userAgent,
+                            onValueChange = { userAgent = it.take(1024) },
+                            label = stringResource(R.string.site_profile_user_agent),
+                            ltr = true
+                        )
+                        CompactSettingsInput(
+                            value = referer,
+                            onValueChange = { referer = it.take(2048) },
+                            label = stringResource(R.string.site_profile_referer),
+                            ltr = true
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            CompactSettingsInput(
+                                value = authUsername,
+                                onValueChange = { authUsername = it.take(256) },
+                                label = stringResource(R.string.site_profile_auth_username),
+                                ltr = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            CompactSettingsInput(
+                                value = authPassword,
+                                onValueChange = { authPassword = it },
+                                label = stringResource(R.string.site_profile_auth_password),
+                                supportingHint = if (editingHasSavedPassword && authPassword.isEmpty()) {
+                                    stringResource(R.string.proxy_password_saved_hint)
+                                } else null,
+                                ltr = true,
+                                isPassword = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { showEditorSheet = false },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(0.38f)
+                            .height(42.dp)
+                    ) {
+                        Text(stringResource(R.string.common_cancel))
+                    }
+                    Button(
+                        enabled = normalizedHost.isNotBlank(),
+                        onClick = {
+                            viewModel.saveSiteProfile(
+                                host,
+                                connections.toIntOrNull() ?: 0,
+                                speed.toLongOrNull() ?: 0L,
+                                wifiOnly,
+                                bypassProxy,
+                                userAgent,
+                                referer,
+                                authUsername,
+                                authPassword
+                            )
+                            showEditorSheet = false
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(0.62f)
+                            .height(42.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.site_profile_save),
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
         }
     }
 }
-
 @Composable
 private fun SiteProfileSwitchRow(label: String, checked: Boolean, onChecked: (Boolean) -> Unit) {
     Row(

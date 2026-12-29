@@ -422,14 +422,14 @@ class ProgressAggregator @Inject constructor(
 
     private val _publishingProgress = MutableStateFlow(emptyMap<Long, Float>())
     val publishingProgress = _publishingProgress.asStateFlow()
-
     private val scope = CoroutineScope(SupervisorJob() + dispatchers.io)
     private val flushMutex = Mutex()
+    private val pendingSamples = ArrayList<SpeedSampleEntity>(32)
     private val tickerLock = Any()
     private var tickerJob: Job? = null
+    private var lastAnalyticsSampleElapsedMs: Long = 0L
     private var lastAnalyticsFlushElapsedMs: Long = 0L
     private var lastCheckpointFlushElapsedMs: Long = 0L
-
     fun register(downloadId: Long, token: String, initialBytes: Long, networkType: NetworkType) {
         val nowWall = System.currentTimeMillis()
         val nowElapsed = SystemClock.elapsedRealtime()
@@ -492,19 +492,18 @@ class ProgressAggregator @Inject constructor(
     fun totalSpeed(): Long = _liveSpeeds.value.values.sum()
 
     suspend fun flushOnce() = tick(forceCheckpoint = true, forceAnalytics = true)
-
     private suspend fun tick(
         forceCheckpoint: Boolean,
         forceAnalytics: Boolean
     ) = flushMutex.withLock {
         val nowWall = System.currentTimeMillis()
         val nowElapsed = SystemClock.elapsedRealtime()
-        val doAnalytics = forceAnalytics || (nowElapsed - lastAnalyticsFlushElapsedMs) >= ANALYTICS_INTERVAL_MS
+        val takeSample = forceAnalytics || (nowElapsed - lastAnalyticsSampleElapsedMs) >= ANALYTICS_SAMPLE_INTERVAL_MS
+        val flushAnalytics = forceAnalytics || (nowElapsed - lastAnalyticsFlushElapsedMs) >= ANALYTICS_FLUSH_INTERVAL_MS
         val doCheckpoint = forceCheckpoint || (nowElapsed - lastCheckpointFlushElapsedMs) >= CHECKPOINT_INTERVAL_MS
 
         val speeds = HashMap<Long, Long>(trackers.size)
         val bytesMap = HashMap<Long, Long>(trackers.size)
-        val samples = if (doAnalytics) ArrayList<SpeedSampleEntity>(trackers.size) else null
         val downloadUpdates = if (doCheckpoint) ArrayList<CheckpointDao.DownloadProgress>(trackers.size) else null
 
         for ((id, tracker) in trackers) {
@@ -534,13 +533,13 @@ class ProgressAggregator @Inject constructor(
                 )
             }
 
-            if (samples != null) {
+            if (takeSample) {
                 val sampleElapsedMs = (nowWall - tracker.lastAnalyticsTimeMs).coerceAtLeast(1L)
                 val sampleDelta = (current - tracker.lastAnalyticsBytes).coerceAtLeast(0L)
                 val sampleBps = (sampleDelta * 1_000L) / sampleElapsedMs
                 tracker.lastAnalyticsBytes = current
                 tracker.lastAnalyticsTimeMs = nowWall
-                samples.add(
+                pendingSamples.add(
                     SpeedSampleEntity(
                         downloadId = id,
                         timestamp = nowWall,
@@ -551,6 +550,9 @@ class ProgressAggregator @Inject constructor(
                     )
                 )
             }
+        }
+        if (takeSample) {
+            lastAnalyticsSampleElapsedMs = nowElapsed
         }
 
         _liveSpeeds.update {
@@ -569,18 +571,24 @@ class ProgressAggregator @Inject constructor(
 
         if (downloadUpdates != null) {
             lastCheckpointFlushElapsedMs = nowElapsed
-            val segUpdates = segmentHandles.values.flatten().map {
-                CheckpointDao.SegmentProgress(it.rowId, it.currentByte)
+            val segUpdates = ArrayList<CheckpointDao.SegmentProgress>()
+            for (handles in segmentHandles.values) {
+                for (handle in handles) {
+                    val dirtyByte = if (forceCheckpoint) handle.currentByte else handle.consumeDirtyCheckpoint()
+                    if (dirtyByte != null) {
+                        segUpdates.add(CheckpointDao.SegmentProgress(handle.rowId, dirtyByte))
+                    }
+                }
             }
             if (downloadUpdates.isNotEmpty() || segUpdates.isNotEmpty()) {
                 runCatching { checkpointDao.checkpoint(downloadUpdates, segUpdates) }
             }
         }
-        if (samples != null) {
+        if (flushAnalytics && pendingSamples.isNotEmpty()) {
             lastAnalyticsFlushElapsedMs = nowElapsed
-            if (samples.isNotEmpty()) {
-                runCatching { analyticsDao.insertSamples(samples) }
-            }
+            val batch = ArrayList(pendingSamples)
+            pendingSamples.clear()
+            runCatching { analyticsDao.insertSamples(batch) }
         }
     }
 
@@ -604,6 +612,12 @@ class ProgressAggregator @Inject constructor(
                 )
             }
         }
+        if (pendingSamples.isNotEmpty()) {
+            val batch = ArrayList(pendingSamples)
+            pendingSamples.clear()
+            lastAnalyticsFlushElapsedMs = SystemClock.elapsedRealtime()
+            runCatching { analyticsDao.insertSamples(batch) }
+        }
         _liveSpeeds.update { it - downloadId }
         _liveBytes.update { it - downloadId }
         _publishingProgress.update { if (downloadId in it) it - downloadId else it }
@@ -613,6 +627,7 @@ class ProgressAggregator @Inject constructor(
         synchronized(tickerLock) {
             if (tickerJob?.isActive == true) return
             val now = SystemClock.elapsedRealtime()
+            lastAnalyticsSampleElapsedMs = now
             lastAnalyticsFlushElapsedMs = now
             lastCheckpointFlushElapsedMs = now
             tickerJob = scope.launch {
@@ -634,8 +649,9 @@ class ProgressAggregator @Inject constructor(
     }
     private companion object {
         const val UI_TICK_MS = 500L
-        const val ANALYTICS_INTERVAL_MS = 1_000L
-        const val CHECKPOINT_INTERVAL_MS = 3_000L
+        const val ANALYTICS_SAMPLE_INTERVAL_MS = 1_000L
+        const val ANALYTICS_FLUSH_INTERVAL_MS = 5_000L
+        const val CHECKPOINT_INTERVAL_MS = 5_000L
     }
 }
 
