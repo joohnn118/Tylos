@@ -119,51 +119,77 @@ private fun LiveDownloadDetailsHost(
     val fileNotAccessibleMsg = stringResource(R.string.files_not_accessible)
     val detail = allDownloads.firstOrNull { it.id == targetId }
     if (detail != null) {
+        val detailState = remember(targetId) { mutableStateOf(detail) }
+        LaunchedEffect(detail) {
+            if (detailState.value != detail) {
+                detailState.value = detail
+            }
+        }
+        val settingsState = remember(targetId) { mutableStateOf(settings) }
+        LaunchedEffect(settings) {
+            if (settingsState.value != settings) {
+                settingsState.value = settings
+            }
+        }
         val destinationLabel = remember(detail.destinationTreeUri) {
             viewModel.resolveDestinationDisplayName(detail.destinationTreeUri)
         }
-        val speedBps by remember(detail.id, viewModel) {
-            viewModel.liveSpeeds.map { it[detail.id] ?: 0L }.distinctUntilChanged()
-        }.collectAsState(initial = 0L)
-        val liveDownloadedBytes by remember(detail.id, viewModel) {
-            viewModel.liveBytes.map { it[detail.id] }.distinctUntilChanged()
-        }.collectAsState(initial = null)
+        val destinationLabelState = remember(targetId) { mutableStateOf(destinationLabel) }
+        LaunchedEffect(destinationLabel) {
+            if (destinationLabelState.value != destinationLabel) {
+                destinationLabelState.value = destinationLabel
+            }
+        }
+        val currentOnDismiss = androidx.compose.runtime.rememberUpdatedState(onDismiss)
+        val currentOnNavigateToBrowser = androidx.compose.runtime.rememberUpdatedState(onNavigateToBrowser)
+        val currentFileNotAccessibleMsg = androidx.compose.runtime.rememberUpdatedState(fileNotAccessibleMsg)
+        val stableOnDismiss = remember(targetId) {
+            { currentOnDismiss.value() }
+        }
 
-        DownloadDetailsSheet(
-            item = detail,
-            speedBps = speedBps,
-            liveDownloadedBytes = liveDownloadedBytes,
-            destinationLabel = destinationLabel,
-            settings = settings,
-            segmentsFlow = viewModel.observeSegments(detail.id),
-            onRename = { viewModel.renameDownloadIfEditable(detail.id, it) },
-            onChangeUrl = { viewModel.updateDownloadSourceUrlIfEditable(detail.id, it) },
-            onRefreshUrl = {
-                onDismiss()
-                val targetPage = detail.originPageUrl?.takeIf { it.isNotBlank() } ?: detail.url
-                viewModel.requestOpenInBrowser(targetPage, refreshDownloadId = detail.id)
-                onNavigateToBrowser()
-            },
-            onChangeConnections = { viewModel.updateDownloadConnectionsIfEditable(detail.id, it) },
-            onChangeSpeedLimitKbps = { viewModel.updateDownloadSpeedLimitIfEditable(detail.id, it) },
-            onVerify = { viewModel.verifyFileSha256(detail) },
-            onShare = {
-                scope.launch {
-                    val shareIntent = viewModel.buildShareFileIntent(detail)
-                    if (shareIntent != null) {
-                        runCatching {
-                            val chooser = Intent.createChooser(shareIntent, detail.fileName)
-                                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                            context.startActivity(chooser)
-                        }.onFailure {
-                            viewModel.showBanner(fileNotAccessibleMsg)
+        val hostState = remember(targetId, viewModel) {
+            DownloadDetailsHostState(
+                itemState = detailState,
+                settingsState = settingsState,
+                destinationLabelState = destinationLabelState,
+                speedFlow = viewModel.liveSpeeds.map { it[targetId] ?: 0L }.distinctUntilChanged(),
+                liveBytesFlow = viewModel.liveBytes.map { it[targetId] }.distinctUntilChanged(),
+                segmentsFlow = viewModel.observeSegments(targetId),
+                onRename = { viewModel.renameDownloadIfEditable(targetId, it) },
+                onChangeUrl = { viewModel.updateDownloadSourceUrlIfEditable(targetId, it) },
+                onRefreshUrl = {
+                    currentOnDismiss.value()
+                    val current = detailState.value
+                    val targetPage = current.originPageUrl?.takeIf { it.isNotBlank() } ?: current.url
+                    viewModel.requestOpenInBrowser(targetPage, refreshDownloadId = targetId)
+                    currentOnNavigateToBrowser.value()
+                },
+                onChangeConnections = { viewModel.updateDownloadConnectionsIfEditable(targetId, it) },
+                onChangeSpeedLimitKbps = { viewModel.updateDownloadSpeedLimitIfEditable(targetId, it) },
+                onVerify = { viewModel.verifyFileSha256(detailState.value) },
+                onShare = {
+                    val current = detailState.value
+                    scope.launch {
+                        val shareIntent = viewModel.buildShareFileIntent(current)
+                        if (shareIntent != null) {
+                            runCatching {
+                                val chooser = Intent.createChooser(shareIntent, current.fileName)
+                                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                context.startActivity(chooser)
+                            }.onFailure {
+                                viewModel.showBanner(currentFileNotAccessibleMsg.value)
+                            }
+                        } else {
+                            viewModel.showBanner(currentFileNotAccessibleMsg.value)
                         }
-                    } else {
-                        viewModel.showBanner(fileNotAccessibleMsg)
                     }
                 }
-            },
-            onDismiss = onDismiss
+            )
+        }
+
+        DownloadDetailsSheet(
+            hostState = hostState,
+            onDismiss = stableOnDismiss
         )
     } else {
         LaunchedEffect(targetId) { onDismiss() }
@@ -2679,17 +2705,16 @@ private fun PlayGlyph(color: Color, size: Dp = 16.dp) {
         drawPath(path = path, color = color)
     }
 }
-
 @Composable
 private fun RetryGlyph(color: Color, size: Dp = 16.dp) {
     Canvas(modifier = Modifier.size(size)) {
         val w = this.size.width
         val h = this.size.height
         val sw = 1.75.dp.toPx()
-        val inset = w * 0.17f
+        val inset = w * 0.18f
         drawArc(
             color = color,
-            startAngle = -50f,
+            startAngle = 35f,
             sweepAngle = 290f,
             useCenter = false,
             topLeft = Offset(inset, inset),
@@ -2697,9 +2722,9 @@ private fun RetryGlyph(color: Color, size: Dp = 16.dp) {
             style = Stroke(width = sw, cap = StrokeCap.Round)
         )
         val head = Path().apply {
-            moveTo(w * 0.72f, h * 0.14f)
-            lineTo(w * 0.78f, h * 0.35f)
-            lineTo(w * 0.57f, h * 0.35f)
+            moveTo(w * 0.79f, h * 0.13f)
+            lineTo(w * 0.77f, h * 0.32f)
+            lineTo(w * 0.58f, h * 0.30f)
         }
         drawPath(
             path = head,

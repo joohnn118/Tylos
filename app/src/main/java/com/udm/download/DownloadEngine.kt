@@ -585,7 +585,7 @@ class DownloadEngine @Inject constructor(
                 when (outcome) {
                     is TransferOutcome.Completed -> {
                         recordActiveDurationOnce()
-                        finishVerifyAndPublish(downloadId, appSettings)
+                        finishVerifyAndPublish(downloadId, token, appSettings)
                     }
                     is TransferOutcome.Restarted -> Result.FAILED
                     is TransferOutcome.Paused -> handlePauseCommand(downloadId, quotaExceeded.get(), scheduleClosed.get(), batteryLow.get())
@@ -951,8 +951,7 @@ class DownloadEngine @Inject constructor(
             runCatching { backup.delete() }
         }
     }
-
-    private suspend fun finishVerifyAndPublish(downloadId: Long, appSettings: AppSettings): Result {
+    private suspend fun finishVerifyAndPublish(downloadId: Long, token: String, appSettings: AppSettings): Result {
         aggregator.finalizeAndRemove(downloadId)
         segmentDao.deleteForDownload(downloadId)
 
@@ -974,7 +973,15 @@ class DownloadEngine @Inject constructor(
             return Result.FAILED
         }
 
-        if (downloadDao.casStatus(downloadId, DownloadStatus.ACTIVE, DownloadStatus.VERIFYING, PauseReason.NONE) == 0) {
+        if (downloadDao.casActiveStage(
+                id = downloadId,
+                from = DownloadStatus.ACTIVE,
+                to = DownloadStatus.VERIFYING,
+                reason = PauseReason.NONE,
+                token = token,
+                now = System.currentTimeMillis()
+            ) == 0
+        ) {
             return handlePauseCommand(downloadId)
         }
         if (entity.expectedSha256.isNullOrBlank()) {
@@ -1013,7 +1020,15 @@ class DownloadEngine @Inject constructor(
                 return Result.CANCELLED
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                if (downloadDao.casStatus(downloadId, DownloadStatus.VERIFYING, DownloadStatus.PUBLISHING, PauseReason.NONE) == 0) {
+                if (downloadDao.casActiveStage(
+                        id = downloadId,
+                        from = DownloadStatus.VERIFYING,
+                        to = DownloadStatus.PUBLISHING,
+                        reason = PauseReason.NONE,
+                        token = token,
+                        now = System.currentTimeMillis()
+                    ) == 0
+                ) {
                     return handlePauseCommand(downloadId)
                 }
                 downloadDao.updateFinalization(downloadId, FinalizationState.PUBLISHING, null, null)
@@ -1063,10 +1078,17 @@ class DownloadEngine @Inject constructor(
             markComplete(downloadId, finalPrivateUri, computedHash)
             return Result.COMPLETED
         }
-        if (downloadDao.casStatus(downloadId, DownloadStatus.VERIFYING, DownloadStatus.PUBLISHING, PauseReason.NONE) == 0) {
+        if (downloadDao.casActiveStage(
+                id = downloadId,
+                from = DownloadStatus.VERIFYING,
+                to = DownloadStatus.PUBLISHING,
+                reason = PauseReason.NONE,
+                token = token,
+                now = System.currentTimeMillis()
+            ) == 0
+        ) {
             return handlePauseCommand(downloadId)
         }
-
         val reserve = publisher.reserve(
             treeUri = treeUri,
             desiredName = entity.fileName,

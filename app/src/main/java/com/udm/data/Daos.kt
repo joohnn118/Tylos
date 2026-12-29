@@ -299,7 +299,6 @@ interface DownloadDao {
         host: ExecutionHost,
         now: Long
     ): Int
-
     @Query("""
         UPDATE download
            SET status = :to, pauseReason = :reason,
@@ -307,6 +306,21 @@ interface DownloadDao {
          WHERE id = :id AND status = :from
     """)
     suspend fun casStatus(id: Long, from: DownloadStatus, to: DownloadStatus, reason: PauseReason): Int
+
+    @Query("""
+        UPDATE download
+           SET status = :to, pauseReason = :reason,
+               ownerHeartbeatAt = :now
+         WHERE id = :id AND status = :from AND ownerToken = :token
+    """)
+    suspend fun casActiveStage(
+        id: Long,
+        from: DownloadStatus,
+        to: DownloadStatus,
+        reason: PauseReason,
+        token: String,
+        now: Long
+    ): Int
 
     @Query("""
         UPDATE download

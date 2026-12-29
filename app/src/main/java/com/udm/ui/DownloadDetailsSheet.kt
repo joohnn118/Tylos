@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -41,7 +40,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -52,9 +53,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -71,13 +74,63 @@ import com.udm.designsystem.StatusBadge
 import com.udm.designsystem.TylosTheme
 import com.udm.network.NetworkModule
 import kotlinx.coroutines.flow.Flow
+import java.util.Locale
+@Immutable
+internal class DownloadDetailsHostState(
+    val itemState: State<DownloadEntity>,
+    val settingsState: State<AppSettings>,
+    val destinationLabelState: State<String?>,
+    val speedFlow: Flow<Long>,
+    val liveBytesFlow: Flow<Long?>,
+    val segmentsFlow: Flow<List<DownloadSegmentEntity>>,
+    val onRename: (String) -> Unit,
+    val onChangeUrl: (String) -> Unit,
+    val onRefreshUrl: () -> Unit,
+    val onChangeConnections: (Int) -> Unit,
+    val onChangeSpeedLimitKbps: (Long) -> Unit,
+    val onVerify: () -> Unit,
+    val onShare: (() -> Unit)?
+)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun DownloadDetailsSheet(
+    hostState: DownloadDetailsHostState,
+    onDismiss: () -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val focusManager = LocalFocusManager.current
+
+    ModalBottomSheet(
+        onDismissRequest = {
+            focusManager.clearFocus(force = true)
+            onDismiss()
+        },
+        sheetState = sheetState,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+    ) {
+        DownloadDetailsSheetContent(
+            item = hostState.itemState.value,
+            speedFlow = hostState.speedFlow,
+            liveBytesFlow = hostState.liveBytesFlow,
+            destinationLabel = hostState.destinationLabelState.value,
+            settings = hostState.settingsState.value,
+            segmentsFlow = hostState.segmentsFlow,
+            onRename = hostState.onRename,
+            onChangeUrl = hostState.onChangeUrl,
+            onRefreshUrl = hostState.onRefreshUrl,
+            onChangeConnections = hostState.onChangeConnections,
+            onChangeSpeedLimitKbps = hostState.onChangeSpeedLimitKbps,
+            onVerify = hostState.onVerify,
+            onShare = hostState.onShare
+        )
+    }
+}
+@Composable
+private fun DownloadDetailsSheetContent(
     item: DownloadEntity,
-    speedBps: Long,
-    liveDownloadedBytes: Long?,
+    speedFlow: Flow<Long>,
+    liveBytesFlow: Flow<Long?>,
     destinationLabel: String?,
     settings: AppSettings,
     segmentsFlow: Flow<List<DownloadSegmentEntity>>,
@@ -87,15 +140,13 @@ internal fun DownloadDetailsSheet(
     onChangeConnections: (Int) -> Unit,
     onChangeSpeedLimitKbps: (Long) -> Unit,
     onVerify: () -> Unit,
-    onShare: (() -> Unit)? = null,
-    onDismiss: () -> Unit
+    onShare: (() -> Unit)?
 ) {
     val context = LocalContext.current
     val locale = ContextLocale.of(context)
     val tokens = TylosTheme.tokens
     val sectionShape = RoundedCornerShape(tokens.cardCornerRadius)
-    val segments by segmentsFlow.collectAsState(initial = emptyList())
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val scrollState = rememberScrollState()
     val editable = item.status == DownloadStatus.PAUSED ||
             item.status == DownloadStatus.QUEUED ||
             item.status == DownloadStatus.FAILED
@@ -115,7 +166,6 @@ internal fun DownloadDetailsSheet(
             .coerceIn(0f, NetworkModule.MAX_CONNECTIONS_PER_HOST.toFloat())
     }
 
-    val effectiveBytes = maxOf(item.downloadedBytes, liveDownloadedBytes ?: 0L)
     val effectiveTree = item.destinationTreeUri ?: settings.defaultDestinationTreeUri
     val privateStorageLabel = stringResource(R.string.archive_destination_private)
     val defaultPublicPath = remember(settings.folderRoutingEnabled, item.category) {
@@ -144,35 +194,37 @@ internal fun DownloadDetailsSheet(
     val showHashSection = item.status == DownloadStatus.COMPLETED ||
             !item.expectedSha256.isNullOrBlank() ||
             !item.actualSha256.isNullOrBlank()
-    val showSegments = segments.isNotEmpty() || item.status == DownloadStatus.ACTIVE
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+    Column(
+        modifier = Modifier.fillMaxWidth()
     ) {
+        // Header + Status Badge (Pinned outside verticalScroll for smooth sheet drag)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp)
+                .padding(top = 2.dp, bottom = 10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = stringResource(R.string.download_details_title),
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.ExtraBold
+            )
+            StatusBadge(status = item.status, label = detailsStatusLabel(item.status))
+        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .navigationBarsPadding()
+                .weight(1f, fill = false)
+                .verticalScroll(scrollState)
                 .padding(horizontal = 18.dp)
-                .padding(top = 4.dp, bottom = 22.dp),
+                .padding(top = 12.dp, bottom = 22.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Header + Status Badge
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = stringResource(R.string.download_details_title),
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.ExtraBold
-                )
-                StatusBadge(status = item.status, label = detailsStatusLabel(item.status))
-            }
             // Compact Quick Actions Row
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -250,8 +302,7 @@ internal fun DownloadDetailsSheet(
                             value = name,
                             onValueChange = { name = it },
                             label = { Text(stringResource(R.string.download_details_name)) },
-                            minLines = 1,
-                            maxLines = 3,
+                            singleLine = true,
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier.fillMaxWidth()
                         )
@@ -270,8 +321,7 @@ internal fun DownloadDetailsSheet(
                                 value = url,
                                 onValueChange = { url = it },
                                 label = { Text(stringResource(R.string.download_details_url)) },
-                                minLines = 1,
-                                maxLines = 3,
+                                singleLine = true,
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier.fillMaxWidth()
                             )
@@ -348,21 +398,13 @@ internal fun DownloadDetailsSheet(
                         value = BidiText.ltr(readableDestination),
                         maxLines = 2
                     )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        DetailValue(
-                            label = stringResource(R.string.download_details_size),
-                            value = ByteFormat.formatProgress(effectiveBytes, item.totalBytes, locale),
-                            modifier = Modifier.weight(1f)
-                        )
-                        DetailValue(
-                            label = stringResource(R.string.download_details_speed),
-                            value = SpeedFormat.format(speedBps, locale),
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
+                    LiveTransferMetricsRow(
+                        itemDownloadedBytes = item.downloadedBytes,
+                        totalBytes = item.totalBytes,
+                        speedFlow = speedFlow,
+                        liveBytesFlow = liveBytesFlow,
+                        locale = locale
+                    )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -565,26 +607,70 @@ internal fun DownloadDetailsSheet(
                     }
                 }
             }
-            if (showSegments) {
-                Surface(
-                    shape = sectionShape,
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.28f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.40f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Text(
-                            text = stringResource(R.string.download_details_segments),
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        SegmentVisualizer(segments)
-                    }
-                }
-            }
+            LiveSegmentsSection(
+                segmentsFlow = segmentsFlow,
+                isActive = item.status == DownloadStatus.ACTIVE,
+                sectionShape = sectionShape
+            )
+        }
+    }
+}
+@Composable
+private fun LiveTransferMetricsRow(
+    itemDownloadedBytes: Long,
+    totalBytes: Long?,
+    speedFlow: Flow<Long>,
+    liveBytesFlow: Flow<Long?>,
+    locale: Locale
+) {
+    val speedBps by speedFlow.collectAsState(initial = 0L)
+    val liveDownloadedBytes by liveBytesFlow.collectAsState(initial = null)
+    val effectiveBytes = maxOf(itemDownloadedBytes, liveDownloadedBytes ?: 0L)
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        DetailValue(
+            label = stringResource(R.string.download_details_size),
+            value = ByteFormat.formatProgress(effectiveBytes, totalBytes, locale),
+            maxLines = 1,
+            modifier = Modifier.weight(1f)
+        )
+        DetailValue(
+            label = stringResource(R.string.download_details_speed),
+            value = SpeedFormat.format(speedBps, locale),
+            maxLines = 1,
+            modifier = Modifier.weight(1f)
+        )
+    }
+}
+
+@Composable
+private fun LiveSegmentsSection(
+    segmentsFlow: Flow<List<DownloadSegmentEntity>>,
+    isActive: Boolean,
+    sectionShape: Shape
+) {
+    val segments by segmentsFlow.collectAsState(initial = emptyList())
+    if (segments.isEmpty() && !isActive) return
+
+    Surface(
+        shape = sectionShape,
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.28f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.40f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(
+                text = stringResource(R.string.download_details_segments),
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold
+            )
+            SegmentVisualizer(segments)
         }
     }
 }
