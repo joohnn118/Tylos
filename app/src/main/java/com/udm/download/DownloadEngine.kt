@@ -953,7 +953,6 @@ class DownloadEngine @Inject constructor(
     }
     private suspend fun finishVerifyAndPublish(downloadId: Long, token: String, appSettings: AppSettings): Result {
         aggregator.finalizeAndRemove(downloadId)
-        segmentDao.deleteForDownload(downloadId)
 
         val entity = downloadDao.getById(downloadId) ?: return Result.SKIPPED
         if (entity.requestedAction == RequestedAction.CANCEL || entity.status == DownloadStatus.CANCELLED) {
@@ -964,6 +963,7 @@ class DownloadEngine @Inject constructor(
         val stagingFile = staging.stagingFile(downloadId)
 
         if (entity.totalBytes != null && stagingFile.length() != entity.totalBytes) {
+            segmentDao.deleteForDownload(downloadId)
             fail(
                 downloadId,
                 AppError(ErrorClass.TRANSIENT, "size_mismatch", "Downloaded file size mismatch."),
@@ -972,7 +972,6 @@ class DownloadEngine @Inject constructor(
             )
             return Result.FAILED
         }
-
         if (downloadDao.casActiveStage(
                 id = downloadId,
                 from = DownloadStatus.ACTIVE,
@@ -998,6 +997,7 @@ class DownloadEngine @Inject constructor(
             val actual = runCatching { verifier.hash(stagingFile) }.getOrNull()
             if (actual == null || !actual.equals(expectedHash, ignoreCase = true)) {
                 logEvent(downloadId, EventLogWriter.EventType.VERIFIED_FAIL)
+                segmentDao.deleteForDownload(downloadId)
                 fail(
                     downloadId,
                     AppError(ErrorClass.PERMANENT, "hash_mismatch", "SHA-256 integrity check failed."),
@@ -1040,6 +1040,9 @@ class DownloadEngine @Inject constructor(
                         policy = appSettings.duplicateFilePolicy,
                         category = entity.category,
                         folderRoutingEnabled = appSettings.folderRoutingEnabled,
+                        onTargetCreated = { createdUri ->
+                            downloadDao.updateFinalization(downloadId, FinalizationState.PUBLISHING, createdUri, null)
+                        },
                         onProgress = { copied, total ->
                             if (total > 0L) {
                                 aggregator.reportPublishProgress(downloadId, copied.toFloat() / total.toFloat())
@@ -1203,6 +1206,7 @@ class DownloadEngine @Inject constructor(
         }
     }
     private suspend fun markComplete(downloadId: Long, uri: String, actualSha256: String?) {
+        segmentDao.deleteForDownload(downloadId)
         downloadDao.updateFinalization(downloadId, FinalizationState.PUBLISHED, uri, null)
         val applied = downloadDao.casToCompleted(downloadId, System.currentTimeMillis(), actualSha256)
         if (applied > 0) {

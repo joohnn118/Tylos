@@ -165,13 +165,14 @@ class AdBlockEngine @Inject constructor(
         "apk", "apks", "xapk", "exe", "msi", "dmg", "deb", "torrent",
         "pdf", "epub", "doc", "docx", "xls", "xlsx", "ppt", "pptx"
     )
-
     fun shouldBlockRedirectTrap(
         targetUrl: String?,
         pageUrl: String?,
         isUserGesture: Boolean,
         isRedirect: Boolean,
-        isPageAlreadyLoaded: Boolean
+        isPageAlreadyLoaded: Boolean,
+        wasRecentUserInteraction: Boolean = false,
+        isUserInitiatedNav: Boolean = false
     ): Boolean {
         if (currentLevel == AdBlockLevel.OFF && !blockPopupsEnabled) return false
         if (targetUrl.isNullOrBlank() || pageUrl.isNullOrBlank()) return false
@@ -189,7 +190,7 @@ class AdBlockEngine @Inject constructor(
 
         val targetHost = normalizeHost(targetUrl)
         if (targetHost.isEmpty()) return false
-        if (matchesHostSet(targetHost, blockedHostsRef.get())) {
+        if (currentLevel != AdBlockLevel.OFF && matchesHostSet(targetHost, blockedHostsRef.get())) {
             return true
         }
         val path = targetUrl.lowercase(Locale.US).substringBefore('?').substringBefore('#')
@@ -201,7 +202,10 @@ class AdBlockEngine @Inject constructor(
             if (lowerUrl.contains(marker)) return true
         }
         if (!blockPopupsEnabled) return false
-        if (!isUserGesture && (isPageAlreadyLoaded || (isRedirect && currentLevel == AdBlockLevel.AGGRESSIVE))) {
+        if (isUserGesture || wasRecentUserInteraction || isUserInitiatedNav) {
+            return false
+        }
+        if (isPageAlreadyLoaded) {
             return true
         }
         return false

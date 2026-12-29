@@ -242,7 +242,6 @@ object BrowserPowerTools {
                 lower.contains("attachment=1") ||
                 lower.contains("response-content-disposition=attachment")
     }
-
     fun buildReaderModeJs(isDark: Boolean): String {
         val bg = if (isDark) "#0F1117" else "#FAF9F6"
         val fg = if (isDark) "#E5E7EB" else "#1F2937"
@@ -250,40 +249,197 @@ object BrowserPowerTools {
         val link = if (isDark) "#60A5FA" else "#2563EB"
         return """
             (function() {
-                var existing = document.getElementById('__tylos_reader_overlay');
-                if (existing) { existing.remove(); document.documentElement.style.overflow = ''; return 'OFF'; }
-                var root = document.querySelector('article, main, [role="main"], .post-content, .article-body, .entry-content') || document.body;
-                var blocks = root.querySelectorAll('h1, h2, h3, p, li, blockquote, pre');
-                var collected = [];
-                var totalChars = 0;
-                Array.prototype.forEach.call(blocks, function(el) {
-                    if (el.closest('nav, header, footer, aside, script, style')) return;
-                    var txt = (el.innerText || '').trim();
-                    if (txt.length < 24 && !/^H[1-3]$/.test(el.tagName)) return;
-                    totalChars += txt.length;
-                    var tag = el.tagName.toLowerCase();
-                    var safe = txt.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
-                    if (tag === 'h1' || tag === 'h2' || tag === 'h3') {
-                        collected.push('<' + tag + ' style="margin:20px 0 10px;line-height:1.35;">' + safe + '</' + tag + '>');
-                    } else if (tag === 'blockquote') {
-                        collected.push('<blockquote style="border-inline-start:3px solid $link;padding-inline-start:12px;color:$muted;margin:14px 0;">' + safe + '</blockquote>');
-                    } else {
-                        collected.push('<p style="margin:0 0 15px;line-height:1.85;font-size:1.05em;">' + safe + '</p>');
+                try {
+                    var existing = document.getElementById('__tylos_reader_overlay');
+                    if (existing) {
+                        existing.remove();
+                        document.documentElement.style.overflow = '';
+                        return 'OFF';
                     }
-                });
-                if (totalChars < 180) return 'EMPTY';
-                var title = (document.title || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
-                var overlay = document.createElement('div');
-                overlay.id = '__tylos_reader_overlay';
-                overlay.style.cssText = 'position:fixed;inset:0;z-index:2147483647;background:$bg;color:$fg;overflow-y:auto;-webkit-overflow-scrolling:touch;padding:24px 20px 110px;font-family:system-ui,-apple-system,sans-serif;';
-                overlay.innerHTML = '<div style="max-width:680px;margin:0 auto;">'
-                    + '<h1 style="font-size:1.5em;line-height:1.3;margin:0 0 8px;">' + title + '</h1>'
-                    + '<div style="font-size:0.82em;color:$muted;margin-bottom:22px;word-break:break-all;">' + location.hostname + '</div>'
-                    + collected.join('')
-                    + '</div>';
-                document.documentElement.style.overflow = 'hidden';
-                document.body.appendChild(overlay);
-                return 'ON';
+                    if (!document.body) return 'EMPTY';
+
+                    var NOISE_SEL = 'nav, footer, aside, script, style, noscript, template, svg, iframe, form, button, [role="navigation"], [role="banner"], [role="contentinfo"], [aria-hidden="true"], .sidebar, .widget, .comments, #comments, .comment-list, .related-posts, .share-buttons, .breadcrumb, .breadcrumbs, .pagination, .menu, .navbar';
+
+                    function isVisible(el) {
+                        if (!el || el.nodeType !== 1 || el.hidden) return false;
+                        var st = window.getComputedStyle ? window.getComputedStyle(el) : null;
+                        if (st && (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0')) return false;
+                        return true;
+                    }
+
+                    function isNoise(el, stopAt) {
+                        var cur = el;
+                        while (cur && cur !== stopAt && cur !== document.body && cur.nodeType === 1) {
+                            if (cur.matches && cur.matches(NOISE_SEL)) return true;
+                            cur = cur.parentElement;
+                        }
+                        return false;
+                    }
+
+                    function escapeHtml(s) {
+                        return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+                    }
+
+                    function linkTextRatio(el, totalLen) {
+                        if (totalLen <= 0 || !el.querySelectorAll) return 0;
+                        var links = el.querySelectorAll('a');
+                        var linkLen = 0;
+                        for (var i = 0; i < links.length; i++) {
+                            linkLen += ((links[i].innerText || links[i].textContent || '').trim()).length;
+                        }
+                        return linkLen / totalLen;
+                    }
+
+                    function scoreContainer(el) {
+                        if (!isVisible(el) || isNoise(el, document.body)) return 0;
+                        var raw = (el.innerText || '').trim();
+                        if (raw.length < 100) return 0;
+                        var ratio = linkTextRatio(el, raw.length);
+                        if (ratio > 0.65 && raw.length < 1500) return raw.length * 0.15;
+                        var pCount = el.querySelectorAll('p').length;
+                        return raw.length * (1 - Math.min(0.6, ratio * 0.7)) + Math.min(pCount, 40) * 35;
+                    }
+
+                    var candidateSel = 'article, main, [role="main"], .post-content, .article-body, .entry-content, .post-body, .content-body, .story-body, .single-content, .post_content, .article-content, .entry, #article, #content, #main, .content';
+                    var candidates = document.querySelectorAll(candidateSel);
+                    var root = document.body;
+                    var bestScore = 0;
+                    for (var c = 0; c < candidates.length; c++) {
+                        var sc = scoreContainer(candidates[c]);
+                        if (sc > bestScore) {
+                            bestScore = sc;
+                            root = candidates[c];
+                        }
+                    }
+                    if (bestScore < 140) {
+                        root = document.body;
+                    }
+
+                    var collected = [];
+                    var seenText = {};
+                    var totalChars = 0;
+                    var collectedEls = [];
+
+                    function pushBlock(tag, txt) {
+                        if (collected.length >= 250) return;
+                        var clean = txt.replace(/\s+/g, ' ').trim();
+                        if (!clean) return;
+                        var key = clean.slice(0, 120);
+                        if (seenText[key]) return;
+                        seenText[key] = true;
+                        totalChars += clean.length;
+                        var safe = escapeHtml(clean);
+                        if (tag === 'h1' || tag === 'h2' || tag === 'h3' || tag === 'h4') {
+                            collected.push('<' + tag + ' dir="auto" style="margin:20px 0 10px;line-height:1.4;">' + safe + '</' + tag + '>');
+                        } else if (tag === 'blockquote') {
+                            collected.push('<blockquote dir="auto" style="border-inline-start:3px solid $link;padding-inline-start:12px;color:$muted;margin:14px 0;line-height:1.75;">' + safe + '</blockquote>');
+                        } else if (tag === 'pre') {
+                            collected.push('<pre dir="ltr" style="overflow-x:auto;padding:12px;border-radius:10px;background:rgba(128,128,128,0.14);font-size:0.88em;line-height:1.55;margin:14px 0;">' + escapeHtml(txt.trim()) + '</pre>');
+                        } else if (tag === 'li') {
+                            collected.push('<p dir="auto" style="margin:0 0 10px;padding-inline-start:12px;line-height:1.75;font-size:1.0em;">• ' + safe + '</p>');
+                        } else {
+                            collected.push('<p dir="auto" style="margin:0 0 15px;line-height:1.85;font-size:1.05em;">' + safe + '</p>');
+                        }
+                    }
+
+                    function hasCollectedAncestor(el) {
+                        var p = el.parentElement;
+                        while (p && p !== root) {
+                            if (collectedEls.indexOf(p) !== -1) return true;
+                            p = p.parentElement;
+                        }
+                        return false;
+                    }
+
+                    function extractSemantic(container) {
+                        var nodes = container.querySelectorAll('h1, h2, h3, h4, p, li, blockquote, pre');
+                        for (var i = 0; i < nodes.length; i++) {
+                            var el = nodes[i];
+                            if (!isVisible(el) || isNoise(el, container) || hasCollectedAncestor(el)) continue;
+                            var tag = el.tagName.toLowerCase();
+                            if (tag === 'li' && el.querySelector('h1, h2, h3, h4, p, blockquote, pre')) continue;
+                            var txt = (el.innerText || '').trim();
+                            if (!txt) continue;
+                            var isHeading = /^h[1-4]$/.test(tag);
+                            if (isHeading && txt.length < 3) continue;
+                            if (!isHeading && tag !== 'pre') {
+                                if (txt.length < 12) continue;
+                                if (tag === 'li' && txt.length < 35 && linkTextRatio(el, txt.length) > 0.75) continue;
+                                if (txt.length < 50 && linkTextRatio(el, txt.length) > 0.85) continue;
+                            }
+                            collectedEls.push(el);
+                            pushBlock(tag, txt);
+                        }
+                    }
+
+                    extractSemantic(root);
+                    if (totalChars < 120 && root !== document.body) {
+                        root = document.body;
+                        collected = [];
+                        seenText = {};
+                        totalChars = 0;
+                        collectedEls = [];
+                        extractSemantic(document.body);
+                    }
+
+                    if (totalChars < 160) {
+                        var divNodes = root.querySelectorAll('div, section, dd, td');
+                        for (var d = 0; d < divNodes.length; d++) {
+                            var divEl = divNodes[d];
+                            if (!isVisible(divEl) || isNoise(divEl, root) || hasCollectedAncestor(divEl)) continue;
+                            var directText = '';
+                            for (var k = 0; k < divEl.childNodes.length; k++) {
+                                var ch = divEl.childNodes[k];
+                                if (ch.nodeType === 3) {
+                                    directText += ch.nodeValue || '';
+                                } else if (ch.nodeType === 1 && ch.tagName === 'BR') {
+                                    directText += '\n';
+                                } else if (ch.nodeType === 1 && /^(SPAN|STRONG|B|EM|I|MARK|A|SMALL|CODE)$/.test(ch.tagName)) {
+                                    directText += (ch.innerText || ch.textContent || '');
+                                }
+                            }
+                            var parts = directText.split(/\n+/);
+                            for (var p = 0; p < parts.length; p++) {
+                                var seg = parts[p].replace(/\s+/g, ' ').trim();
+                                if (seg.length >= 20) {
+                                    pushBlock('p', seg);
+                                }
+                            }
+                        }
+                    }
+
+                    if (totalChars < 80) {
+                        var clone = (root || document.body).cloneNode(true);
+                        var junk = clone.querySelectorAll('script, style, noscript, template, nav, footer, aside, svg, iframe, form, button');
+                        for (var j = 0; j < junk.length; j++) {
+                            if (junk[j].parentNode) junk[j].parentNode.removeChild(junk[j]);
+                        }
+                        var lines = (clone.textContent || '').split(/\n+/);
+                        for (var l = 0; l < lines.length; l++) {
+                            var line = lines[l].replace(/\s+/g, ' ').trim();
+                            if (line.length >= 20) {
+                                pushBlock('p', line);
+                            }
+                        }
+                    }
+
+                    if (totalChars < 60 || collected.length === 0) return 'EMPTY';
+
+                    var title = escapeHtml((document.title || location.hostname || '').trim());
+                    var overlay = document.createElement('div');
+                    overlay.id = '__tylos_reader_overlay';
+                    overlay.style.cssText = 'position:fixed;inset:0;z-index:2147483647;background:$bg;color:$fg;overflow-y:auto;-webkit-overflow-scrolling:touch;padding:24px 20px 110px;font-family:system-ui,-apple-system,sans-serif;';
+                    overlay.innerHTML = '<div style="max-width:680px;margin:0 auto;">'
+                        + '<h1 dir="auto" style="font-size:1.45em;line-height:1.35;margin:0 0 8px;">' + title + '</h1>'
+                        + '<div dir="ltr" style="font-size:0.82em;color:$muted;margin-bottom:22px;word-break:break-all;">' + escapeHtml(location.hostname || '') + '</div>'
+                        + collected.join('')
+                        + '</div>';
+                    document.documentElement.style.overflow = 'hidden';
+                    document.body.appendChild(overlay);
+                    return 'ON';
+                } catch (e) {
+                    return 'EMPTY';
+                }
             })();
         """.trimIndent()
     }

@@ -1049,6 +1049,7 @@ class Publisher @Inject constructor(
         policy: DuplicatePolicy,
         category: FileCategory? = null,
         folderRoutingEnabled: Boolean = false,
+        onTargetCreated: (suspend (String) -> Unit)? = null,
         onProgress: ((copiedBytes: Long, totalBytes: Long) -> Unit)? = null
     ): AppResult<String> {
         val safeName = FileNameSanitizer.sanitize(desiredName)
@@ -1102,9 +1103,9 @@ class Publisher @Inject constructor(
             )
             AppResult.Success(inserted)
         }
-
         if (insertResult is AppResult.Failure) return insertResult
         val targetUri = (insertResult as AppResult.Success).value
+        onTargetCreated?.invoke(targetUri.toString())
 
         return try {
             if (!writeFileToUri(stagingFile, targetUri, onProgress)) {

@@ -601,8 +601,10 @@ class QueueCoordinator @Inject constructor(
             }
         }
     }
-
-    data class Outcome(val moreWorkRemains: Boolean)
+    data class Outcome(
+        val moreWorkRemains: Boolean,
+        val blockedByPolicy: Boolean = false
+    )
     suspend fun drainQueue(
         scope: CoroutineScope,
         hostType: ExecutionHost
@@ -669,11 +671,8 @@ class QueueCoordinator @Inject constructor(
             }
 
             val slots = (appSettings.maxConcurrentDownloads - activeJobs.size).coerceAtLeast(0)
-
             if (slots > 0) {
-                val restrictToManualOnly = !scheduleAllowed ||
-                        (appSettings.smartScheduleEnabled && hasManualOverrideWork)
-                val candidates = if (restrictToManualOnly) {
+                val candidates = if (!scheduleAllowed) {
                     downloadDao.nextManualOverrideDispatchable(now, slots)
                 } else {
                     downloadDao.nextDispatchable(now, slots)
@@ -736,10 +735,10 @@ class QueueCoordinator @Inject constructor(
             }
             queueWakeSignal.awaitWakeOrTimeout(1_500L)
         }
-
-        val remains = !deferredByQuietHours && !pausedByQuota && !pausedBySchedule &&
+        val blockedByPolicy = deferredByQuietHours || pausedByQuota || pausedBySchedule
+        val remains = !blockedByPolicy &&
                 (downloadDao.runnableWorkCount(System.currentTimeMillis()) > 0 || activeJobs.isNotEmpty())
-        return Outcome(moreWorkRemains = remains)
+        return Outcome(moreWorkRemains = remains, blockedByPolicy = blockedByPolicy)
     }
     suspend fun stopAndFlush(): Boolean {
         val snapshot = activeJobs.values.toList()
@@ -833,7 +832,10 @@ class TransferForegroundService : Service() {
             notifJob?.cancelAndJoin()
             hostCoordinator.release(token)
             hostToken = null
-            val hasPendingWork = outcome.moreWorkRemains
+            val hasPendingWork = outcome.moreWorkRemains || (
+                    !outcome.blockedByPolicy &&
+                            runCatching { downloadDao.runnableWorkCount(System.currentTimeMillis()) > 0 }.getOrDefault(false)
+                    )
             synchronized(notifGuard) {
                 ServiceCompat.stopForeground(this@TransferForegroundService, ServiceCompat.STOP_FOREGROUND_REMOVE)
                 runCatching {
@@ -1066,7 +1068,10 @@ class TransferJobService : JobService() {
             notifJob?.cancelAndJoin()
             hostCoordinator.release(token)
             hostToken = null
-            val hasPendingWork = outcome.moreWorkRemains
+            val hasPendingWork = outcome.moreWorkRemains || (
+                    !outcome.blockedByPolicy &&
+                            runCatching { downloadDao.runnableWorkCount(System.currentTimeMillis()) > 0 }.getOrDefault(false)
+                    )
             synchronized(notifGuard) {
                 runCatching {
                     val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager

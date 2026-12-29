@@ -16,6 +16,8 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.Message
+import android.os.SystemClock
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -108,6 +110,7 @@ import com.udm.common.TechnicalClipboard
 import com.udm.data.BrowserTabEntity
 import com.udm.data.DownloadEntity
 import com.udm.network.CapabilityProber
+import com.udm.network.OriginScope
 import com.udm.storage.SmartAutoRenamer
 import com.udm.torrent.MagnetUriParser
 import com.udm.ui.AddDownloadDialog
@@ -213,9 +216,16 @@ fun TylosBrowserScreen(
     var tabBadgePulseKey by remember { mutableIntStateOf(0) }
     var customFullscreenView by remember { mutableStateOf<View?>(null) }
     var customFullscreenCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
+    val latestSettings by rememberUpdatedState(appSettings)
+    val latestRefreshTargetId by rememberUpdatedState(refreshTargetId)
+    val latestIsDarkUi by rememberUpdatedState(isDarkUi)
     var blockedRedirect by remember { mutableStateOf<BlockedRedirectNotice?>(null) }
     val allowedRedirectUrls = remember { ConcurrentHashMap<String, Long>() }
+    val allowedRedirectHosts = remember { ConcurrentHashMap<String, Long>() }
     val tabLoadedFlags = remember { ConcurrentHashMap<String, Boolean>() }
+    val tabLastUserTapAt = remember { ConcurrentHashMap<String, Long>() }
+    val tabUserInitiatedNavInFlight = remember { ConcurrentHashMap<String, Boolean>() }
+    val tabDesktopViewportInjected = remember { ConcurrentHashMap<String, Boolean>() }
     val screenOffPausedKeys = remember { mutableSetOf<String>() }
     var timersPausedForScreenOff by remember { mutableStateOf(false) }
     var tabsInitialized by remember { mutableStateOf(false) }
@@ -488,10 +498,12 @@ fun TylosBrowserScreen(
         if (!newTab.isStartPage) {
             tabPageUrls[newTab.key] = initialUrl
             tabPageHosts[newTab.key] = normalizeHost(initialUrl)
+            tabLoadedFlags[newTab.key] = false
+            tabLastUserTapAt[newTab.key] = SystemClock.elapsedRealtime()
+            tabUserInitiatedNavInFlight[newTab.key] = true
         }
         syncTabsToDb()
     }
-
     fun openBackgroundTab(initialUrl: String) {
         val trimmed = initialUrl.trim()
         if (trimmed.isBlank()) return
@@ -539,6 +551,10 @@ fun TylosBrowserScreen(
         }
         tabPageHosts.remove(tabKey)
         tabPageUrls.remove(tabKey)
+        tabLoadedFlags.remove(tabKey)
+        tabLastUserTapAt.remove(tabKey)
+        tabUserInitiatedNavInFlight.remove(tabKey)
+        tabDesktopViewportInjected.remove(tabKey)
         cachedTabBlobs.remove(tabKey)
         dirtyTabKeys.remove(tabKey)
         pendingBlockedByTab.remove(tabKey)
@@ -589,6 +605,10 @@ fun TylosBrowserScreen(
             }
             tabPageHosts.remove(key)
             tabPageUrls.remove(key)
+            tabLoadedFlags.remove(key)
+            tabLastUserTapAt.remove(key)
+            tabUserInitiatedNavInFlight.remove(key)
+            tabDesktopViewportInjected.remove(key)
             cachedTabBlobs.remove(key)
             dirtyTabKeys.remove(key)
             webViewLruOrder.remove(key)
@@ -615,6 +635,10 @@ fun TylosBrowserScreen(
         webViewLruOrder.clear()
         tabPageHosts.clear()
         tabPageUrls.clear()
+        tabLoadedFlags.clear()
+        tabLastUserTapAt.clear()
+        tabUserInitiatedNavInFlight.clear()
+        tabDesktopViewportInjected.clear()
         cachedTabBlobs.clear()
         dirtyTabKeys.clear()
         browserViewModel.mediaController.stopAndClear(sendJsStop = false)
@@ -653,6 +677,10 @@ fun TylosBrowserScreen(
             }
             tabPageHosts.remove(current.key)
             tabPageUrls.remove(current.key)
+            tabLoadedFlags.remove(current.key)
+            tabLastUserTapAt.remove(current.key)
+            tabUserInitiatedNavInFlight.remove(current.key)
+            tabDesktopViewportInjected.remove(current.key)
             webViewLruOrder.remove(current.key)
             browserViewModel.mediaController.onTabClosed(current.key)
             browserViewModel.removeTabThumbnail(current.key)
@@ -690,6 +718,9 @@ fun TylosBrowserScreen(
         if (current != null) {
             tabPageUrls[current.key] = formatted
             tabPageHosts[current.key] = normalizeHost(formatted)
+            tabLoadedFlags[current.key] = false
+            tabLastUserTapAt[current.key] = SystemClock.elapsedRealtime()
+            tabUserInitiatedNavInFlight[current.key] = true
             browserViewModel.clearMediaForTab(current.key)
             updateTab(current.key) {
                 it.copy(
@@ -911,6 +942,9 @@ fun TylosBrowserScreen(
             webViewLruOrder.clear()
             screenOffPausedKeys.clear()
             tabLoadedFlags.clear()
+            tabLastUserTapAt.clear()
+            tabUserInitiatedNavInFlight.clear()
+            tabDesktopViewportInjected.clear()
         }
     }
     LaunchedEffect(pendingUrl, tabsInitialized) {
@@ -921,6 +955,9 @@ fun TylosBrowserScreen(
         if (current != null) {
             tabPageUrls[current.key] = target
             tabPageHosts[current.key] = normalizeHost(target)
+            tabLoadedFlags[current.key] = false
+            tabLastUserTapAt[current.key] = SystemClock.elapsedRealtime()
+            tabUserInitiatedNavInFlight[current.key] = true
             browserViewModel.clearMediaForTab(current.key)
             updateTab(current.key) {
                 it.copy(
@@ -1125,14 +1162,21 @@ fun TylosBrowserScreen(
                                         setSupportMultipleWindows(true)
                                         javaScriptCanOpenWindowsAutomatically = true
                                         if (activeTab.isDesktop) {
-                                            userAgentString = BROWSER_DESKTOP_UA
+                                            userAgentString = buildDesktopUserAgent(ctx)
                                         }
                                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                                             safeBrowsingEnabled = true
                                         }
                                     }
-                                    applyWebDarkMode(this, enabled = appSettings.browserForceDarkWeb, isAppDark = isDarkUi)
+                                    applyWebDarkMode(this, enabled = latestSettings.browserForceDarkWeb, isAppDark = latestIsDarkUi)
 
+                                    @Suppress("ClickableViewAccessibility")
+                                    setOnTouchListener { _, event ->
+                                        if (event.actionMasked == MotionEvent.ACTION_UP) {
+                                            tabLastUserTapAt[tabKey] = SystemClock.elapsedRealtime()
+                                        }
+                                        false
+                                    }
                                     setOnLongClickListener { view ->
                                     val wv = view as? WebView ?: return@setOnLongClickListener false
                                         val hit = wv.hitTestResult
@@ -1255,28 +1299,33 @@ fun TylosBrowserScreen(
                                             if (!(target.startsWith("http://", true) || target.startsWith("https://", true))) {
                                                 return true
                                             }
-                                            if (appSettings.browserForceHttps &&
-                                                request.isForMainFrame &&
-                                                target.startsWith("http://", true)
-                                            ) {
-                                                val upgraded = "https://${target.substring(7)}"
-                                                view?.loadUrl(upgraded)
-                                                return true
-                                            }
                                             val isRedirect = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && request.isRedirect
                                             val hasGesture = request.hasGesture()
+                                            val nowElapsed = SystemClock.elapsedRealtime()
+                                            val lastTapAt = tabLastUserTapAt[tabKey] ?: 0L
+                                            val recentTapWindowMs = if (isRedirect) 10_000L else 3_000L
+                                            val wasRecentTap = lastTapAt > 0L && (nowElapsed - lastTapAt) <= recentTapWindowMs
+                                            val isUserNavInFlight = tabUserInitiatedNavInFlight[tabKey] == true
                                             val currentPageUrl = tabPageUrls[tabKey]
-                                            val allowedUntil = allowedRedirectUrls[target]
-                                            val userExplicitlyAllowed = allowedUntil != null && allowedUntil >= System.currentTimeMillis()
+                                            val nowWall = System.currentTimeMillis()
+                                            val targetHost = normalizeHost(target)
+                                            val allowedUrlUntil = allowedRedirectUrls[target]
+                                            val allowedHostUntil = if (targetHost.isNotEmpty()) allowedRedirectHosts[targetHost] else null
+                                            val userExplicitlyAllowed =
+                                                (allowedUrlUntil != null && allowedUrlUntil >= nowWall) ||
+                                                        (allowedHostUntil != null && allowedHostUntil >= nowWall)
                                             if (userExplicitlyAllowed) {
                                                 allowedRedirectUrls.remove(target)
+                                                tabUserInitiatedNavInFlight[tabKey] = true
                                             } else if (request.isForMainFrame &&
                                                 browserViewModel.adBlockEngine.shouldBlockRedirectTrap(
                                                     targetUrl = target,
                                                     pageUrl = currentPageUrl,
                                                     isUserGesture = hasGesture,
                                                     isRedirect = isRedirect,
-                                                    isPageAlreadyLoaded = tabLoadedFlags[tabKey] == true
+                                                    isPageAlreadyLoaded = tabLoadedFlags[tabKey] == true,
+                                                    wasRecentUserInteraction = wasRecentTap,
+                                                    isUserInitiatedNav = isUserNavInFlight
                                                 )
                                             ) {
                                                 browserViewModel.recordBlockedTracker()
@@ -1286,10 +1335,22 @@ fun TylosBrowserScreen(
                                                         blockedRedirect = BlockedRedirectNotice(
                                                             tabKey = tabKey,
                                                             url = target,
-                                                            host = normalizeHost(target)
+                                                            host = targetHost
                                                         )
                                                     }
                                                 }
+                                                return true
+                                            }
+                                            if (request.isForMainFrame && (hasGesture || wasRecentTap)) {
+                                                tabUserInitiatedNavInFlight[tabKey] = true
+                                            }
+                                            if (latestSettings.browserForceHttps &&
+                                                request.isForMainFrame &&
+                                                target.startsWith("http://", true)
+                                            ) {
+                                                val upgraded = "https://${target.substring(7)}"
+                                                tabUserInitiatedNavInFlight[tabKey] = true
+                                                view?.loadUrl(upgraded)
                                                 return true
                                             }
                                             if (isRedirect) {
@@ -1301,11 +1362,11 @@ fun TylosBrowserScreen(
                                             }
                                             return false
                                         }
-
                                         override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                                             super.onPageStarted(view, url, favicon)
                                             if (!url.isNullOrBlank()) {
                                                 tabLoadedFlags[tabKey] = false
+                                                tabDesktopViewportInjected[tabKey] = false
                                                 val prevHost = tabPageHosts[tabKey]
                                                 val newHost = normalizeHost(url)
                                                 tabPageUrls[tabKey] = url
@@ -1358,6 +1419,9 @@ fun TylosBrowserScreen(
                                                     urlInput = url
                                                 }
                                                 if (pathChanged && view != null) {
+                                                    if (tabs.firstOrNull { it.key == tabKey }?.isDesktop == true) {
+                                                        view.evaluateJavascript(DESKTOP_VIEWPORT_JS, null)
+                                                    }
                                                     val ua = view.settings.userAgentString
                                                     view.postDelayed({
                                                         browserViewModel.mediaController.installObserverIfEnabled(view)
@@ -1379,6 +1443,7 @@ fun TylosBrowserScreen(
                                             val title = view?.title.orEmpty()
                                             if (!url.isNullOrBlank()) {
                                                 tabLoadedFlags[tabKey] = true
+                                                tabUserInitiatedNavInFlight[tabKey] = false
                                                 tabPageUrls[tabKey] = url
                                                 tabPageHosts[tabKey] = normalizeHost(url)
                                                 updateTab(tabKey) {
@@ -1396,8 +1461,12 @@ fun TylosBrowserScreen(
                                                 }
                                                 browserViewModel.recordHistory(title, url, isPrivate = false)
                                                 view?.let { wv ->
+                                                    if (tabs.firstOrNull { it.key == tabKey }?.isDesktop == true) {
+                                                        wv.evaluateJavascript(DESKTOP_VIEWPORT_JS, null)
+                                                        tabDesktopViewportInjected[tabKey] = true
+                                                    }
                                                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                                                        appSettings.browserForceDarkWeb && !isDarkUi
+                                                        latestSettings.browserForceDarkWeb && !latestIsDarkUi
                                                     ) {
                                                         wv.evaluateJavascript(FORCE_DARK_FALLBACK_ON_JS, null)
                                                     }
@@ -1469,6 +1538,14 @@ fun TylosBrowserScreen(
                                             if (existing != null && existing.isLoading != loadingNow) {
                                                 updateTab(tabKey) { it.copy(isLoading = loadingNow) }
                                             }
+                                            if (existing?.isDesktop == true &&
+                                                newProgress in 30..90 &&
+                                                tabDesktopViewportInjected[tabKey] != true &&
+                                                view != null
+                                            ) {
+                                                tabDesktopViewportInjected[tabKey] = true
+                                                view.evaluateJavascript(DESKTOP_VIEWPORT_JS, null)
+                                            }
                                         }
                                         override fun onReceivedTitle(view: WebView?, title: String?) {
                                             if (!title.isNullOrBlank()) {
@@ -1483,7 +1560,8 @@ fun TylosBrowserScreen(
                                             resultMsg: Message?
                                         ): Boolean {
                                             val pageHost = tabPageHosts[tabKey]
-                                            val hitUrl = view?.hitTestResult?.extra
+                                            val hit = view?.hitTestResult
+                                            val hitUrl = if (hit?.type == WebView.HitTestResult.SRC_ANCHOR_TYPE) hit.extra else null
                                             if (browserViewModel.adBlockEngine.shouldBlockPopup(
                                                     targetUrl = hitUrl,
                                                     pageHostOrUrl = pageHost,
@@ -1570,7 +1648,7 @@ fun TylosBrowserScreen(
                                             else ->
                                                 SmartAutoRenamer.inferFromUrl(
                                                     rawUrl = dlUrl,
-                                                    extractUrlParams = appSettings.autoRenameExtractUrlParams,
+                                                    extractUrlParams = latestSettings.autoRenameExtractUrlParams,
                                                     mimeType = mimetype
                                                 ) ?: URLUtil.guessFileName(dlUrl, contentDisposition, mimetype)
                                                     .takeUnless { it == "downloadfile.bin" }
@@ -1580,8 +1658,7 @@ fun TylosBrowserScreen(
                                         val originPageUrl = tabSnapshot?.url?.takeIf { !tabSnapshot.isStartPage } ?: refererUrl
                                         val cookie = captureFrozenCookie(dlUrl, originPageUrl)
                                         val (originHost, _) = CapabilityProber.parseHostAndPath(refererUrl ?: dlUrl)
-
-                                        if (refreshTargetId != null) {
+                                        if (latestRefreshTargetId != null) {
                                             tylosViewModel.enqueueDownload(
                                                 rawUrl = dlUrl,
                                                 customFileName = guessed,
@@ -1684,7 +1761,11 @@ fun TylosBrowserScreen(
                                 )
                                 TextButton(
                                     onClick = {
-                                        allowedRedirectUrls[notice.url] = System.currentTimeMillis() + 10_000L
+                                        val allowUntil = System.currentTimeMillis() + 10_000L
+                                        allowedRedirectUrls[notice.url] = allowUntil
+                                        if (notice.host.isNotBlank()) {
+                                            allowedRedirectHosts[notice.host] = allowUntil
+                                        }
                                         blockedRedirect = null
                                         navigateTo(notice.url)
                                     },
@@ -1942,12 +2023,25 @@ fun TylosBrowserScreen(
                                 val nextDesktop = !tab.isDesktop
                                 updateTab(tab.key) { it.copy(isDesktop = nextDesktop) }
                                 webViews[tab.key]?.let { wv ->
+                                    wv.settings.useWideViewPort = true
+                                    wv.settings.loadWithOverviewMode = true
                                     wv.settings.userAgentString = if (nextDesktop) {
-                                        BROWSER_DESKTOP_UA
+                                        buildDesktopUserAgent(context)
                                     } else {
                                         WebSettings.getDefaultUserAgent(context)
                                     }
-                                    wv.reload()
+                                    val currentUrl = wv.url?.takeIf { it.isNotBlank() } ?: tab.url
+                                    val targetUrl = if (nextDesktop) rewriteMobileUrlToDesktop(currentUrl) else currentUrl
+                                    tabLoadedFlags[tab.key] = false
+                                    tabDesktopViewportInjected[tab.key] = false
+                                    tabUserInitiatedNavInFlight[tab.key] = true
+                                    if (targetUrl != currentUrl) {
+                                        tabPageUrls[tab.key] = targetUrl
+                                        tabPageHosts[tab.key] = normalizeHost(targetUrl)
+                                        wv.loadUrl(targetUrl, mapOf("Cache-Control" to "no-cache"))
+                                    } else {
+                                        wv.reload()
+                                    }
                                 }
                                 syncTabsToDb()
                             }
@@ -3736,6 +3830,62 @@ private fun ZenPauseVectorIcon(
         )
     }
 }
+private const val DESKTOP_VIEWPORT_JS = """
+    (function() {
+        try {
+            var targetWidth = 1280;
+            var screenW = (window.screen && window.screen.width) ? window.screen.width : 390;
+            var dpr = window.devicePixelRatio || 1;
+            var cssScreenW = (screenW > 720 && dpr > 1.2) ? (screenW / dpr) : screenW;
+            var scale = Math.max(0.25, Math.min(1, +(cssScreenW / targetWidth).toFixed(3)));
+            var content = 'width=' + targetWidth + ', initial-scale=' + scale + ', minimum-scale=0.2, maximum-scale=5, user-scalable=yes';
+            var metas = document.querySelectorAll('meta[name="viewport"], meta[name="Viewport"], meta[name="VIEWPORT"]');
+            var targetMeta = null;
+            for (var i = 0; i < metas.length; i++) {
+                if (i === 0) targetMeta = metas[i];
+                else if (metas[i].parentNode) metas[i].parentNode.removeChild(metas[i]);
+            }
+            if (!targetMeta) {
+                targetMeta = document.createElement('meta');
+                targetMeta.name = 'viewport';
+                (document.head || document.documentElement).appendChild(targetMeta);
+            }
+            if (targetMeta.getAttribute('content') !== content) {
+                targetMeta.setAttribute('content', content);
+            }
+        } catch (e) {}
+    })();
+"""
+
+private fun buildDesktopUserAgent(context: Context): String {
+    val defaultUa = runCatching { WebSettings.getDefaultUserAgent(context) }.getOrNull().orEmpty()
+    val chromeVer = Regex("""Chrome/(\d+\.\d+\.\d+\.\d+)""").find(defaultUa)?.groupValues?.getOrNull(1)
+        ?: Regex("""Chrome/(\d+[\d.]*)""").find(defaultUa)?.groupValues?.getOrNull(1)
+    return if (!chromeVer.isNullOrBlank()) {
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/$chromeVer Safari/537.36"
+    } else {
+        BROWSER_DESKTOP_UA
+    }
+}
+
+private fun rewriteMobileUrlToDesktop(rawUrl: String): String {
+    val parsed = runCatching { Uri.parse(rawUrl) }.getOrNull() ?: return rawUrl
+    val host = parsed.host?.lowercase(java.util.Locale.US) ?: return rawUrl
+    val registrable = OriginScope.registrableDomain(rawUrl)?.lowercase(java.util.Locale.US)
+    val desktopHost = when {
+        host.startsWith("m.") && host != registrable -> host.removePrefix("m.")
+        host.startsWith("mobile.") && host != registrable -> host.removePrefix("mobile.")
+        host.contains(".m.") && host != registrable -> host.replaceFirst(".m.", ".")
+        else -> host
+    }
+    if (desktopHost == host) return rawUrl
+    return runCatching {
+        val port = parsed.port
+        val authority = if (port != -1) "$desktopHost:$port" else desktopHost
+        parsed.buildUpon().encodedAuthority(authority).build().toString()
+    }.getOrDefault(rawUrl)
+}
+
 private tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.findActivity()

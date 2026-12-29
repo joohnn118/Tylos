@@ -488,7 +488,7 @@ interface DownloadDao {
 
     @Query("""
         SELECT COUNT(*) FROM download
-         WHERE status = 'ACTIVE'
+         WHERE status IN ('ACTIVE','VERIFYING','PUBLISHING')
             OR (
                 (
                     (status = 'QUEUED' AND (nextRetryAt IS NULL OR nextRetryAt <= :now))

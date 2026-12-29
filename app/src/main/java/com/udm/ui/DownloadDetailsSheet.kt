@@ -2,9 +2,20 @@ package com.udm.ui
 
 import android.net.Uri
 import android.os.Build
+import android.view.ViewGroup
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
-import com.udm.storage.CategoryFolderRouter
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,8 +25,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -24,30 +40,31 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -59,16 +76,26 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
 import com.udm.R
 import com.udm.common.*
 import com.udm.data.AppSettings
@@ -77,8 +104,13 @@ import com.udm.data.DownloadSegmentEntity
 import com.udm.designsystem.StatusBadge
 import com.udm.designsystem.TylosTheme
 import com.udm.network.NetworkModule
+import com.udm.storage.CategoryFolderRouter
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.launch
 import java.util.Locale
+import kotlin.math.roundToInt
+
 @Immutable
 internal class DownloadDetailsHostState(
     val itemState: State<DownloadEntity>,
@@ -102,34 +134,236 @@ internal fun DownloadDetailsSheet(
     hostState: DownloadDetailsHostState,
     onDismiss: () -> Unit
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val focusManager = LocalFocusManager.current
-    ModalBottomSheet(
-        onDismissRequest = {
-            focusManager.clearFocus(force = true)
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
+    val configuration = LocalConfiguration.current
+
+    val maxSheetHeight = remember(configuration.screenHeightDp) {
+        (configuration.screenHeightDp * 0.84f).coerceAtLeast(280f).dp
+    }
+    val initialSlidePx = with(density) { 420.dp.toPx() }
+    val minDismissDragPx = with(density) { 108.dp.toPx() }
+    val clearFocusThresholdPx = with(density) { 12.dp.toPx() }
+    val bodyFlingDismissVelocityPx = with(density) { 680.dp.toPx() }
+    val headerFlingDismissVelocityPx = with(density) { 520.dp.toPx() }
+
+    var sheetHeightPx by remember { mutableFloatStateOf(0f) }
+    var dragOffsetPx by remember { mutableFloatStateOf(initialSlidePx) }
+    var isDismissing by remember { mutableStateOf(false) }
+    var isUserTouchingBody by remember { mutableStateOf(false) }
+    var settleJob by remember { mutableStateOf<Job?>(null) }
+
+    LaunchedEffect(Unit) {
+        animate(
+            initialValue = dragOffsetPx,
+            targetValue = 0f,
+            animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)
+        ) { value, _ ->
+            dragOffsetPx = value
+        }
+    }
+
+    fun requestDismiss() {
+        if (isDismissing) return
+        isDismissing = true
+        focusManager.clearFocus(force = true)
+        settleJob?.cancel()
+        settleJob = scope.launch {
+            val target = maxOf(sheetHeightPx, initialSlidePx)
+            animate(
+                initialValue = dragOffsetPx,
+                targetValue = target,
+                animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing)
+            ) { value, _ ->
+                dragOffsetPx = value
+            }
             onDismiss()
-        },
-        sheetState = sheetState,
-        dragHandle = null,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
-    ) {
-        DownloadDetailsSheetContent(
-            item = hostState.itemState.value,
-            speedFlow = hostState.speedFlow,
-            liveBytesFlow = hostState.liveBytesFlow,
-            destinationLabel = hostState.destinationLabelState.value,
-            settings = hostState.settingsState.value,
-            segmentsFlow = hostState.segmentsFlow,
-            onRename = hostState.onRename,
-            onChangeUrl = hostState.onChangeUrl,
-            onRefreshUrl = hostState.onRefreshUrl,
-            onChangeConnections = hostState.onChangeConnections,
-            onChangeSpeedLimitKbps = hostState.onChangeSpeedLimitKbps,
-            onVerify = hostState.onVerify,
-            onShare = hostState.onShare
+        }
+    }
+
+    fun settleSheet(velocityPx: Float, fromHeader: Boolean) {
+        if (isDismissing) return
+        val dismissThreshold = if (sheetHeightPx > 0f) {
+            minOf(minDismissDragPx, sheetHeightPx * 0.25f)
+        } else {
+            minDismissDragPx
+        }
+        val shouldDismiss = dragOffsetPx >= dismissThreshold ||
+                (fromHeader && velocityPx >= headerFlingDismissVelocityPx) ||
+                (!fromHeader && dragOffsetPx > clearFocusThresholdPx && velocityPx >= bodyFlingDismissVelocityPx)
+
+        if (shouldDismiss) {
+            requestDismiss()
+        } else {
+            settleJob?.cancel()
+            settleJob = scope.launch {
+                animate(
+                    initialValue = dragOffsetPx,
+                    targetValue = 0f,
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = Spring.StiffnessMediumLow
+                    )
+                ) { value, _ ->
+                    dragOffsetPx = value
+                }
+            }
+        }
+    }
+
+    fun applyDragDelta(delta: Float): Float {
+        if (isDismissing) return 0f
+        settleJob?.cancel()
+        val next = (dragOffsetPx + delta).coerceAtLeast(0f)
+        val consumed = next - dragOffsetPx
+        dragOffsetPx = next
+        if (next > clearFocusThresholdPx) {
+            focusManager.clearFocus(force = true)
+        }
+        return consumed
+    }
+
+    val headerDragState = rememberDraggableState { delta ->
+        applyDragDelta(delta)
+    }
+
+    val bodyNestedScroll = remember {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (!isUserTouchingBody || isDismissing) return Offset.Zero
+                if (dragOffsetPx > 0f && available.y != 0f) {
+                    val consumedY = applyDragDelta(available.y)
+                    return Offset(0f, consumedY)
+                }
+                return Offset.Zero
+            }
+
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource
+            ): Offset {
+                if (!isUserTouchingBody || isDismissing) return Offset.Zero
+                if (available.y > 0f) {
+                    val consumedY = applyDragDelta(available.y)
+                    return Offset(0f, consumedY)
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                if (dragOffsetPx > 0f) {
+                    settleSheet(velocityPx = available.y, fromHeader = false)
+                    return available
+                }
+                return Velocity.Zero
+            }
+        }
+    }
+
+    Dialog(
+        onDismissRequest = { requestDismiss() },
+        properties = DialogProperties(
+            dismissOnBackPress = true,
+            dismissOnClickOutside = false,
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
         )
+    ) {
+        val dialogWindow = (LocalView.current.parent as? DialogWindowProvider)?.window
+        SideEffect {
+            dialogWindow?.let { win ->
+                win.setDimAmount(0f)
+                win.setLayout(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+            }
+        }
+
+        val containerColor = BottomSheetDefaults.ContainerColor
+        val scrimColor = BottomSheetDefaults.ScrimColor
+        val scrimBaseAlpha = if (scrimColor.alpha > 0f) scrimColor.alpha else 0.32f
+        val referenceHeight = if (sheetHeightPx > 0f) sheetHeightPx else initialSlidePx
+        val scrimFraction = (1f - (dragOffsetPx / referenceHeight)).coerceIn(0f, 1f)
+
+        Box(modifier = Modifier.fillMaxSize()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(scrimColor.copy(alpha = scrimBaseAlpha * scrimFraction))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = { requestDismiss() }
+                    )
+            )
+
+            Surface(
+                shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+                color = containerColor,
+                tonalElevation = 0.dp,
+                shadowElevation = 12.dp,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .imePadding()
+                    .heightIn(max = maxSheetHeight)
+                    .onSizeChanged { size ->
+                        if (size.height > 0) {
+                            sheetHeightPx = size.height.toFloat()
+                        }
+                    }
+                    .offset { IntOffset(0, dragOffsetPx.roundToInt()) }
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = { focusManager.clearFocus() }
+                    )
+            ) {
+                DownloadDetailsSheetContent(
+                    item = hostState.itemState.value,
+                    speedFlow = hostState.speedFlow,
+                    liveBytesFlow = hostState.liveBytesFlow,
+                    destinationLabel = hostState.destinationLabelState.value,
+                    settings = hostState.settingsState.value,
+                    segmentsFlow = hostState.segmentsFlow,
+                    headerDragModifier = Modifier.draggable(
+                        state = headerDragState,
+                        orientation = Orientation.Vertical,
+                        onDragStopped = { velocity ->
+                            settleSheet(velocityPx = velocity, fromHeader = true)
+                        }
+                    ),
+                    bodyNestedScroll = bodyNestedScroll,
+                    bodyTouchTrackingModifier = Modifier.pointerInput(Unit) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                val anyPressed = event.changes.any { it.pressed }
+                                val wasTouching = isUserTouchingBody
+                                isUserTouchingBody = anyPressed
+                                if (wasTouching && !anyPressed && dragOffsetPx > 0f && !isDismissing && settleJob?.isActive != true) {
+                                    settleSheet(velocityPx = 0f, fromHeader = false)
+                                }
+                            }
+                        }
+                    },
+                    onRename = hostState.onRename,
+                    onChangeUrl = hostState.onChangeUrl,
+                    onRefreshUrl = hostState.onRefreshUrl,
+                    onChangeConnections = hostState.onChangeConnections,
+                    onChangeSpeedLimitKbps = hostState.onChangeSpeedLimitKbps,
+                    onVerify = hostState.onVerify,
+                    onShare = hostState.onShare
+                )
+            }
+        }
     }
 }
+
 @Composable
 private fun DownloadDetailsSheetContent(
     item: DownloadEntity,
@@ -138,6 +372,9 @@ private fun DownloadDetailsSheetContent(
     destinationLabel: String?,
     settings: AppSettings,
     segmentsFlow: Flow<List<DownloadSegmentEntity>>,
+    headerDragModifier: Modifier,
+    bodyNestedScroll: NestedScrollConnection,
+    bodyTouchTrackingModifier: Modifier,
     onRename: (String) -> Unit,
     onChangeUrl: (String) -> Unit,
     onRefreshUrl: () -> Unit,
@@ -198,55 +435,58 @@ private fun DownloadDetailsSheetContent(
     val showHashSection = item.status == DownloadStatus.COMPLETED ||
             !item.expectedSha256.isNullOrBlank() ||
             !item.actualSha256.isNullOrBlank()
-    val blockUpwardSheetOverscroll = remember {
-        object : NestedScrollConnection {
-            override fun onPostScroll(
-                consumed: Offset,
-                available: Offset,
-                source: NestedScrollSource
-            ): Offset = if (available.y < 0f) Offset(0f, available.y) else Offset.Zero
-
-            override suspend fun onPostFling(
-                consumed: Velocity,
-                available: Velocity
-            ): Velocity = if (available.y < 0f) Velocity(0f, available.y) else Velocity.Zero
-        }
-    }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .nestedScroll(blockUpwardSheetOverscroll)
-            .verticalScroll(scrollState)
-            .padding(horizontal = 18.dp)
-            .padding(top = 12.dp, bottom = 20.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+            .navigationBarsPadding()
     ) {
-        Box(
+        // Pinned Drag Handle + Header (always directly draggable to dismiss)
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(bottom = 2.dp),
-            contentAlignment = Alignment.Center
+                .then(headerDragModifier)
+                .padding(horizontal = 18.dp)
+                .padding(top = 12.dp, bottom = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Surface(
-                shape = RoundedCornerShape(2.dp),
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f),
-                modifier = Modifier.size(width = 34.dp, height = 4.dp)
-            ) {}
+            Box(
+                modifier = Modifier.fillMaxWidth(),
+                contentAlignment = Alignment.Center
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(2.dp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f),
+                    modifier = Modifier.size(width = 36.dp, height = 4.dp)
+                ) {}
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = stringResource(R.string.download_details_title),
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.ExtraBold
+                )
+                StatusBadge(status = item.status, label = detailsStatusLabel(item.status))
+            }
         }
-        // Header + Status Badge
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f, fill = false)
+                .then(bodyTouchTrackingModifier)
+                .nestedScroll(bodyNestedScroll)
+                .verticalScroll(scrollState)
+                .padding(horizontal = 18.dp)
+                .padding(top = 12.dp, bottom = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Text(
-                text = stringResource(R.string.download_details_title),
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.ExtraBold
-            )
-            StatusBadge(status = item.status, label = detailsStatusLabel(item.status))
-        }
+            // Compact Quick Actions Row
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -628,13 +868,15 @@ private fun DownloadDetailsSheetContent(
                     }
                 }
             }
-        LiveSegmentsSection(
-            segmentsFlow = segmentsFlow,
-            isActive = item.status == DownloadStatus.ACTIVE,
-            sectionShape = sectionShape
-        )
+            LiveSegmentsSection(
+                segmentsFlow = segmentsFlow,
+                isActive = item.status == DownloadStatus.ACTIVE,
+                sectionShape = sectionShape
+            )
+        }
     }
 }
+
 @Composable
 private fun LiveTransferMetricsRow(
     itemDownloadedBytes: Long,
@@ -694,6 +936,7 @@ private fun LiveSegmentsSection(
         }
     }
 }
+
 private fun formatReadableDestination(
     destinationLabel: String?,
     publishTargetUri: String?,
