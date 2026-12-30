@@ -983,170 +983,190 @@ class DownloadEngine @Inject constructor(
         ) {
             return handlePauseCommand(downloadId)
         }
+        var taggedTempFile: File? = null
         if (entity.expectedSha256.isNullOrBlank()) {
-            audioTagInjector.injectIfEligible(
+            val injectResult = audioTagInjector.injectIfEligible(
                 stagingFile = stagingFile,
                 primaryUrl = entity.url,
                 finalUrl = entity.finalUrl,
                 fileName = entity.fileName,
-                mimeType = entity.mimeType
+                mimeType = entity.mimeType,
+                preserveOriginal = true
             )
-        }
-        val expectedHash = entity.expectedSha256?.trim()?.takeIf { it.isNotEmpty() }
-        val computedHash = if (expectedHash != null) {
-            val actual = runCatching { verifier.hash(stagingFile) }.getOrNull()
-            if (actual == null || !actual.equals(expectedHash, ignoreCase = true)) {
-                logEvent(downloadId, EventLogWriter.EventType.VERIFIED_FAIL)
-                segmentDao.deleteForDownload(downloadId)
-                fail(
-                    downloadId,
-                    AppError(ErrorClass.PERMANENT, "hash_mismatch", "SHA-256 integrity check failed."),
-                    entity.retryCount,
-                    appSettings
-                )
-                staging.delete(downloadId)
-                return Result.FAILED
+            if (injectResult.injected) {
+                taggedTempFile = injectResult.outputFile?.takeIf { it != stagingFile && it.exists() }
             }
-            logEvent(downloadId, EventLogWriter.EventType.VERIFIED_OK)
-            actual
-        } else {
-            null
         }
-        val treeUri = entity.destinationTreeUri ?: appSettings.defaultDestinationTreeUri
-        if (treeUri == null) {
-            val latest = downloadDao.getById(downloadId)
-            if (latest == null || latest.requestedAction == RequestedAction.CANCEL || latest.status == DownloadStatus.CANCELLED) {
-                finishCancelled(downloadId)
-                return Result.CANCELLED
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                if (downloadDao.casActiveStage(
-                        id = downloadId,
-                        from = DownloadStatus.VERIFYING,
-                        to = DownloadStatus.PUBLISHING,
-                        reason = PauseReason.NONE,
-                        token = token,
-                        now = System.currentTimeMillis()
-                    ) == 0
-                ) {
-                    return handlePauseCommand(downloadId)
+        val publishSourceFile = taggedTempFile ?: stagingFile
+        try {
+            val expectedHash = entity.expectedSha256?.trim()?.takeIf { it.isNotEmpty() }
+            val computedHash = if (expectedHash != null) {
+                val actual = runCatching { verifier.hash(stagingFile) }.getOrNull()
+                if (actual == null || !actual.equals(expectedHash, ignoreCase = true)) {
+                    logEvent(downloadId, EventLogWriter.EventType.VERIFIED_FAIL)
+                    segmentDao.deleteForDownload(downloadId)
+                    fail(
+                        downloadId,
+                        AppError(ErrorClass.PERMANENT, "hash_mismatch", "SHA-256 integrity check failed."),
+                        entity.retryCount,
+                        appSettings
+                    )
+                    staging.delete(downloadId)
+                    return Result.FAILED
                 }
-                downloadDao.updateFinalization(downloadId, FinalizationState.PUBLISHING, null, null)
-                return try {
-                    val published = publisher.publishToPublicDownloads(
-                        stagingFile = stagingFile,
-                        desiredName = entity.fileName,
-                        mimeType = entity.mimeType,
-                        policy = appSettings.duplicateFilePolicy,
-                        category = entity.category,
-                        folderRoutingEnabled = appSettings.folderRoutingEnabled,
-                        onTargetCreated = { createdUri ->
-                            downloadDao.updateFinalization(downloadId, FinalizationState.PUBLISHING, createdUri, null)
-                        },
-                        onProgress = { copied, total ->
-                            if (total > 0L) {
-                                aggregator.reportPublishProgress(downloadId, copied.toFloat() / total.toFloat())
+                logEvent(downloadId, EventLogWriter.EventType.VERIFIED_OK)
+                actual
+            } else {
+                null
+            }
+            val treeUri = entity.destinationTreeUri ?: appSettings.defaultDestinationTreeUri
+            if (treeUri == null) {
+                val latest = downloadDao.getById(downloadId)
+                if (latest == null || latest.requestedAction == RequestedAction.CANCEL || latest.status == DownloadStatus.CANCELLED) {
+                    finishCancelled(downloadId)
+                    return Result.CANCELLED
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    if (downloadDao.casActiveStage(
+                            id = downloadId,
+                            from = DownloadStatus.VERIFYING,
+                            to = DownloadStatus.PUBLISHING,
+                            reason = PauseReason.NONE,
+                            token = token,
+                            now = System.currentTimeMillis()
+                        ) == 0
+                    ) {
+                        return handlePauseCommand(downloadId)
+                    }
+                    downloadDao.updateFinalization(downloadId, FinalizationState.PUBLISHING, null, null)
+                    return try {
+                        val published = publisher.publishToPublicDownloads(
+                            stagingFile = publishSourceFile,
+                            desiredName = entity.fileName,
+                            mimeType = entity.mimeType,
+                            policy = appSettings.duplicateFilePolicy,
+                            category = entity.category,
+                            folderRoutingEnabled = appSettings.folderRoutingEnabled,
+                            onTargetCreated = { createdUri ->
+                                downloadDao.updateFinalization(downloadId, FinalizationState.PUBLISHING, createdUri, null)
+                            },
+                            onProgress = { copied, total ->
+                                if (total > 0L) {
+                                    aggregator.reportPublishProgress(downloadId, copied.toFloat() / total.toFloat())
+                                }
+                            }
+                        )
+                        when (published) {
+                            is AppResult.Success -> {
+                                staging.delete(downloadId)
+                                credentialStore.purge(downloadId)
+                                markComplete(downloadId, published.value, computedHash)
+                                Result.COMPLETED
+                            }
+                            is AppResult.Failure -> {
+                                downloadDao.updateFinalization(downloadId, FinalizationState.STAGED, null, null)
+                                fail(downloadId, published.error, entity.retryCount, appSettings)
+                                Result.FAILED
                             }
                         }
-                    )
-                    when (published) {
+                    } finally {
+                        aggregator.clearPublishProgress(downloadId)
+                    }
+                }
+                val finalPrivateUri = if (appSettings.folderRoutingEnabled) {
+                    when (val moved = publishToPrivateStorage(publishSourceFile, entity, appSettings)) {
                         is AppResult.Success -> {
-                            staging.delete(downloadId)
-                            credentialStore.purge(downloadId)
-                            markComplete(downloadId, published.value, computedHash)
-                            Result.COMPLETED
+                            if (publishSourceFile != stagingFile) {
+                                staging.delete(downloadId)
+                            }
+                            moved.value.toURIString()
                         }
                         is AppResult.Failure -> {
-                            downloadDao.updateFinalization(downloadId, FinalizationState.STAGED, null, null)
-                            fail(downloadId, published.error, entity.retryCount, appSettings)
-                            Result.FAILED
+                            fail(downloadId, moved.error, entity.retryCount, appSettings)
+                            return Result.FAILED
                         }
                     }
-                } finally {
-                    aggregator.clearPublishProgress(downloadId)
-                }
-            }
-            val finalPrivateUri = if (appSettings.folderRoutingEnabled) {
-                when (val moved = publishToPrivateStorage(stagingFile, entity, appSettings)) {
-                    is AppResult.Success -> moved.value.toURIString()
-                    is AppResult.Failure -> {
-                        fail(downloadId, moved.error, entity.retryCount, appSettings)
-                        return Result.FAILED
+                } else {
+                    if (taggedTempFile != null && taggedTempFile.exists()) {
+                        if (!(stagingFile.delete() && taggedTempFile.renameTo(stagingFile))) {
+                            runCatching { taggedTempFile.copyTo(stagingFile, overwrite = true) }
+                        }
                     }
+                    stagingFile.toURIString()
                 }
-            } else {
-                stagingFile.toURIString()
+                credentialStore.purge(downloadId)
+                markComplete(downloadId, finalPrivateUri, computedHash)
+                return Result.COMPLETED
             }
-            credentialStore.purge(downloadId)
-            markComplete(downloadId, finalPrivateUri, computedHash)
-            return Result.COMPLETED
-        }
-        if (downloadDao.casActiveStage(
-                id = downloadId,
-                from = DownloadStatus.VERIFYING,
-                to = DownloadStatus.PUBLISHING,
-                reason = PauseReason.NONE,
-                token = token,
-                now = System.currentTimeMillis()
-            ) == 0
-        ) {
-            return handlePauseCommand(downloadId)
-        }
-        val reserve = publisher.reserve(
-            treeUri = treeUri,
-            desiredName = entity.fileName,
-            mimeType = entity.mimeType,
-            policy = appSettings.duplicateFilePolicy,
-            category = entity.category,
-            folderRoutingEnabled = appSettings.folderRoutingEnabled
-        )
-        if (reserve is AppResult.Failure) {
-            fail(downloadId, reserve.error, entity.retryCount, appSettings)
-            return Result.FAILED
-        }
-        val plan = (reserve as AppResult.Success).value
-        downloadDao.updateFinalization(downloadId, FinalizationState.PUBLISHING, plan.targetUri, plan.tempName)
+            if (downloadDao.casActiveStage(
+                    id = downloadId,
+                    from = DownloadStatus.VERIFYING,
+                    to = DownloadStatus.PUBLISHING,
+                    reason = PauseReason.NONE,
+                    token = token,
+                    now = System.currentTimeMillis()
+                ) == 0
+            ) {
+                return handlePauseCommand(downloadId)
+            }
 
-        val preCommit = downloadDao.getById(downloadId)
-        if (preCommit == null ||
-            preCommit.status != DownloadStatus.PUBLISHING ||
-            preCommit.requestedAction == RequestedAction.CANCEL ||
-            preCommit.requestedAction == RequestedAction.PAUSE
-        ) {
-            publisher.cleanupInterrupted(plan.targetUri)
-            downloadDao.updateFinalization(downloadId, FinalizationState.STAGED, null, null)
-            return handlePauseCommand(downloadId)
-        }
-        return try {
-            val commit = publisher.commit(
-                stagingFile = stagingFile,
-                plan = plan,
+            val reserve = publisher.reserve(
                 treeUri = treeUri,
-                onProgress = { copied, total ->
-                    if (total > 0L) {
-                        aggregator.reportPublishProgress(downloadId, copied.toFloat() / total.toFloat())
+                desiredName = entity.fileName,
+                mimeType = entity.mimeType,
+                policy = appSettings.duplicateFilePolicy,
+                category = entity.category,
+                folderRoutingEnabled = appSettings.folderRoutingEnabled
+            )
+            if (reserve is AppResult.Failure) {
+                fail(downloadId, reserve.error, entity.retryCount, appSettings)
+                return Result.FAILED
+            }
+            val plan = (reserve as AppResult.Success).value
+            downloadDao.updateFinalization(downloadId, FinalizationState.PUBLISHING, plan.targetUri, plan.tempName)
+
+            val preCommit = downloadDao.getById(downloadId)
+            if (preCommit == null ||
+                preCommit.status != DownloadStatus.PUBLISHING ||
+                preCommit.requestedAction == RequestedAction.CANCEL ||
+                preCommit.requestedAction == RequestedAction.PAUSE
+            ) {
+                publisher.cleanupInterrupted(plan.targetUri)
+                downloadDao.updateFinalization(downloadId, FinalizationState.STAGED, null, null)
+                return handlePauseCommand(downloadId)
+            }
+            return try {
+                val commit = publisher.commit(
+                    stagingFile = publishSourceFile,
+                    plan = plan,
+                    treeUri = treeUri,
+                    onProgress = { copied, total ->
+                        if (total > 0L) {
+                            aggregator.reportPublishProgress(downloadId, copied.toFloat() / total.toFloat())
+                        }
+                    }
+                )
+                when (commit) {
+                    is AppResult.Success -> {
+                        staging.delete(downloadId)
+                        credentialStore.purge(downloadId)
+                        markComplete(downloadId, commit.value, computedHash)
+                        Result.COMPLETED
+                    }
+                    is AppResult.Failure -> {
+                        publisher.cleanupInterrupted(plan.targetUri)
+                        downloadDao.updateFinalization(downloadId, FinalizationState.STAGED, null, null)
+                        fail(downloadId, commit.error, entity.retryCount, appSettings)
+                        Result.FAILED
                     }
                 }
-            )
-            when (commit) {
-                is AppResult.Success -> {
-                    staging.delete(downloadId)
-                    credentialStore.purge(downloadId)
-                    markComplete(downloadId, commit.value, computedHash)
-                    Result.COMPLETED
-                }
-                is AppResult.Failure -> {
-                    publisher.cleanupInterrupted(plan.targetUri)
-                    downloadDao.updateFinalization(downloadId, FinalizationState.STAGED, null, null)
-                    fail(downloadId, commit.error, entity.retryCount, appSettings)
-                    Result.FAILED
-                }
+            } finally {
+                aggregator.clearPublishProgress(downloadId)
             }
         } finally {
-            aggregator.clearPublishProgress(downloadId)
+            taggedTempFile?.let { runCatching { it.delete() } }
         }
     }
-
     private fun publishToPrivateStorage(
         stagingFile: File,
         entity: DownloadEntity,

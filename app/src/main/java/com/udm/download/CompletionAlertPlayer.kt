@@ -24,6 +24,7 @@ import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.min
 import kotlin.math.pow
@@ -145,48 +146,83 @@ class CompletionAlertPlayer @Inject constructor(
             }
         }
     }
-
-    /** Natural water-drop bubble resonance (upward pitch sweep + soft surface plop). */
+    /** Rich, recognizable water-drop resonance with warm multi-tap acoustic echo. */
     private fun buildSingleCompletePcm(): ShortArray {
-        val totalSamples = (SAMPLE_RATE * 0.18).toInt()
-        val out = ShortArray(totalSamples)
-        // Soft surface impact transient
-        addWaterSweep(
-            target = out,
-            startSec = 0.0,
-            durationSec = 0.026,
-            startFreqHz = 360.0,
-            endFreqHz = 210.0,
-            amplitude = 0.13,
-            decayRate = 6.0,
+        val totalSamples = (SAMPLE_RATE * 0.72).toInt()
+        val dry = DoubleArray(totalSamples)
+
+        // 1. Crisp liquid surface impact ("plop" onset)
+        addWaterSweepDouble(
+            target = dry,
+            startSec = 0.000,
+            durationSec = 0.020,
+            startFreqHz = 330.0,
+            endFreqHz = 170.0,
+            amplitude = 0.32,
+            decayRate = 7.2,
             curveExp = 1.0
         )
-        // Primary upward Minnaert water-droplet chirp
-        addWaterSweep(
-            target = out,
+        // 2. Primary unmistakable Minnaert bubble upward chirp ("bloop")
+        addWaterSweepDouble(
+            target = dry,
             startSec = 0.010,
-            durationSec = 0.135,
-            startFreqHz = 590.0,
-            endFreqHz = 1860.0,
-            amplitude = 0.34,
+            durationSec = 0.096,
+            startFreqHz = 470.0,
+            endFreqHz = 1660.0,
+            amplitude = 1.00,
+            decayRate = 4.1,
+            curveExp = 1.15
+        )
+        // 3. Delicate secondary droplet rebound sparkle
+        addWaterSweepDouble(
+            target = dry,
+            startSec = 0.056,
+            durationSec = 0.058,
+            startFreqHz = 1040.0,
+            endFreqHz = 2280.0,
+            amplitude = 0.24,
             decayRate = 5.2,
-            curveExp = 0.85
+            curveExp = 0.95
         )
-        // Subtle secondary micro-ripple overtone
-        addWaterSweep(
-            target = out,
-            startSec = 0.068,
-            durationSec = 0.080,
-            startFreqHz = 1180.0,
-            endFreqHz = 2380.0,
-            amplitude = 0.09,
-            decayRate = 5.6,
-            curveExp = 0.90
-        )
-        return out
-    }
 
-    /** Delicate two-syllable songbird call for full queue completion (matches Tylos bird mark). */
+        // Multi-tap damped echo reflections (each repeat becomes softer and warmer)
+        val mixed = dry.copyOf()
+        val echoTaps = arrayOf(
+            Triple(0.044, 0.22, 0.42),
+            Triple(0.128, 0.44, 0.32),
+            Triple(0.250, 0.25, 0.24),
+            Triple(0.382, 0.13, 0.18),
+            Triple(0.518, 0.06, 0.14)
+        )
+        for ((delaySec, gain, lpAlpha) in echoTaps) {
+            val delaySamples = (delaySec * SAMPLE_RATE).toInt()
+            var lpState = 0.0
+            for (i in delaySamples until totalSamples) {
+                val src = dry[i - delaySamples]
+                lpState += lpAlpha * (src - lpState)
+                mixed[i] += lpState * gain
+            }
+        }
+
+        // Smooth 24ms tail fade-out to avoid end-of-buffer click
+        val fadeSamples = (SAMPLE_RATE * 0.024).toInt().coerceAtMost(totalSamples)
+        for (k in 0 until fadeSamples) {
+            val idx = totalSamples - fadeSamples + k
+            val gain = 1.0 - (k.toDouble() / fadeSamples.toDouble())
+            mixed[idx] *= gain
+        }
+
+        // Peak-normalize to 0.88 full-scale for loud, distortion-free playback on phone speakers
+        var peak = 1e-6
+        for (v in mixed) {
+            val a = abs(v)
+            if (a > peak) peak = a
+        }
+        val normScale = (0.88 / peak) * Short.MAX_VALUE
+        return ShortArray(totalSamples) { i ->
+            (mixed[i] * normScale).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+        }
+    }
     private fun buildQueueCompletePcm(): ShortArray {
         val totalSamples = (SAMPLE_RATE * 0.48).toInt()
         val out = ShortArray(totalSamples)
@@ -218,9 +254,8 @@ class CompletionAlertPlayer @Inject constructor(
         )
         return out
     }
-
-    private fun addWaterSweep(
-        target: ShortArray,
+    private fun addWaterSweepDouble(
+        target: DoubleArray,
         startSec: Double,
         durationSec: Double,
         startFreqHz: Double,
@@ -232,8 +267,8 @@ class CompletionAlertPlayer @Inject constructor(
         val startIdx = (startSec * SAMPLE_RATE).toInt().coerceIn(0, target.size)
         val count = (durationSec * SAMPLE_RATE).toInt().coerceAtLeast(1)
         val endIdx = min(target.size, startIdx + count)
-        val attackSamples = (SAMPLE_RATE * 0.005).coerceAtLeast(1.0)
-        val releaseSamples = (SAMPLE_RATE * 0.014).coerceAtLeast(1.0)
+        val attackSamples = (SAMPLE_RATE * 0.0035).coerceAtLeast(1.0)
+        val releaseSamples = (SAMPLE_RATE * 0.012).coerceAtLeast(1.0)
         val freqRatio = endFreqHz / startFreqHz
         var phase = 0.0
 
@@ -246,10 +281,8 @@ class CompletionAlertPlayer @Inject constructor(
             val attack = (local.toDouble() / attackSamples).coerceIn(0.0, 1.0)
             val release = ((count - 1 - local).toDouble() / releaseSamples).coerceIn(0.0, 1.0)
             val env = attack * release * exp(-progress * decayRate)
-            val wave = sin(phase) * 0.92 + sin(phase * 2.0) * 0.08
-            val sample = (wave * amplitude * env * Short.MAX_VALUE).toInt()
-            val mixed = (target[i].toInt() + sample).coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
-            target[i] = mixed.toShort()
+            val wave = sin(phase) * 0.90 + sin(phase * 2.0) * 0.10
+            target[i] += wave * amplitude * env
         }
     }
 

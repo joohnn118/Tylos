@@ -701,6 +701,14 @@ class StagingManager @Inject constructor(
         if (remuxBackup.exists()) {
             runCatching { remuxBackup.delete() }
         }
+        val id3Tmp = File(file.parentFile, "${file.name}.id3tmp")
+        if (id3Tmp.exists()) {
+            runCatching { id3Tmp.delete() }
+        }
+        val mp4Tmp = File(file.parentFile, "${file.name}.mp4tmp")
+        if (mp4Tmp.exists()) {
+            runCatching { mp4Tmp.delete() }
+        }
         val hlsState = File(spaceChecker.stagingDirectory(), "$downloadId.hls.state")
         if (hlsState.exists()) {
             runCatching { hlsState.delete() }

@@ -1,8 +1,14 @@
 package com.udm.browser
 import android.graphics.Bitmap
+import android.view.ViewGroup
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -12,8 +18,13 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -22,6 +33,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.*
@@ -39,15 +51,27 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
 import com.udm.R
 import com.udm.common.BidiText
 import com.udm.common.ContextLocale
@@ -55,7 +79,10 @@ import com.udm.common.LatinText
 import com.udm.common.LocaleNumbers
 import com.udm.data.AppSettings
 import com.udm.designsystem.UdmSwitch
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import kotlin.math.abs
+import kotlin.math.roundToInt
 private enum class TabGridMode {
     NORMAL,
     PRIVATE
@@ -84,7 +111,35 @@ fun VisualTabGridSheet(
 ) {
     val context = LocalContext.current
     val locale = ContextLocale.of(context)
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
+    val configuration = LocalConfiguration.current
     var gridMode by remember { mutableStateOf(TabGridMode.NORMAL) }
+
+    val maxSheetHeight = remember(configuration.screenHeightDp) {
+        (configuration.screenHeightDp * 0.84f).coerceAtLeast(300f).dp
+    }
+    val initialSlidePx = with(density) { 420.dp.toPx() }
+    val minDismissDragPx = with(density) { 108.dp.toPx() }
+    val dragTriggerPx = with(density) { 12.dp.toPx() }
+    val bodyFlingDismissVelocityPx = with(density) { 680.dp.toPx() }
+    val headerFlingDismissVelocityPx = with(density) { 520.dp.toPx() }
+
+    var sheetHeightPx by remember { mutableFloatStateOf(0f) }
+    var dragOffsetPx by remember { mutableFloatStateOf(initialSlidePx) }
+    var isDismissing by remember { mutableStateOf(false) }
+    var isUserTouchingBody by remember { mutableStateOf(false) }
+    var settleJob by remember { mutableStateOf<Job?>(null) }
+
+    LaunchedEffect(Unit) {
+        animate(
+            initialValue = dragOffsetPx,
+            targetValue = 0f,
+            animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)
+        ) { value, _ ->
+            dragOffsetPx = value
+        }
+    }
 
     LaunchedEffect(tabs) {
         tabs.forEach { tab ->
@@ -94,274 +149,479 @@ fun VisualTabGridSheet(
         }
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 18.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            // Top Segmented Switcher (Normal / Private) + Quick New Tab Button
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
-                ) {
-                    Row(
-                        modifier = Modifier.padding(3.dp),
-                        horizontalArrangement = Arrangement.spacedBy(3.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        TabModeSegmentChip(
-                            label = "${stringResource(R.string.browser_tabs_mode_normal)} (${LocaleNumbers.integer(locale).format(tabs.size.toLong())})",
-                            selected = gridMode == TabGridMode.NORMAL,
-                            isPrivateStyle = false,
-                            onClick = { gridMode = TabGridMode.NORMAL }
-                        )
-                        TabModeSegmentChip(
-                            label = stringResource(R.string.browser_tabs_mode_private),
-                            selected = gridMode == TabGridMode.PRIVATE,
-                            isPrivateStyle = true,
-                            onClick = { gridMode = TabGridMode.PRIVATE }
-                        )
-                    }
-                }
+    fun requestDismiss() {
+        if (isDismissing) return
+        isDismissing = true
+        settleJob?.cancel()
+        settleJob = scope.launch {
+            val target = maxOf(sheetHeightPx, initialSlidePx)
+            animate(
+                initialValue = dragOffsetPx,
+                targetValue = target,
+                animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing)
+            ) { value, _ ->
+                dragOffsetPx = value
+            }
+            onDismiss()
+        }
+    }
 
-                if (gridMode == TabGridMode.NORMAL) {
-                    FilledTonalIconButton(
-                        onClick = {
-                            onNewTab()
-                            onDismiss()
-                        },
-                        modifier = Modifier.size(40.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Add,
-                            contentDescription = stringResource(R.string.browser_new_tab),
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
+    fun settleSheet(velocityPx: Float, fromHeader: Boolean) {
+        if (isDismissing) return
+        val dismissThreshold = if (sheetHeightPx > 0f) {
+            minOf(minDismissDragPx, sheetHeightPx * 0.25f)
+        } else {
+            minDismissDragPx
+        }
+        val shouldDismiss = dragOffsetPx >= dismissThreshold ||
+                (fromHeader && velocityPx >= headerFlingDismissVelocityPx) ||
+                (!fromHeader && dragOffsetPx > dragTriggerPx && velocityPx >= bodyFlingDismissVelocityPx)
+
+        if (shouldDismiss) {
+            requestDismiss()
+        } else {
+            settleJob?.cancel()
+            settleJob = scope.launch {
+                animate(
+                    initialValue = dragOffsetPx,
+                    targetValue = 0f,
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = Spring.StiffnessMediumLow
+                    )
+                ) { value, _ ->
+                    dragOffsetPx = value
                 }
             }
+        }
+    }
 
-            AnimatedContent(
-                targetState = gridMode,
-                label = "tab_grid_mode_switch"
-            ) { mode ->
-                when (mode) {
-                    TabGridMode.NORMAL -> {
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Text(
-                                text = stringResource(R.string.browser_tabs_swipe_hint),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 4.dp)
+    fun applyDragDelta(delta: Float): Float {
+        if (isDismissing) return 0f
+        settleJob?.cancel()
+        val next = (dragOffsetPx + delta).coerceAtLeast(0f)
+        val consumed = next - dragOffsetPx
+        dragOffsetPx = next
+        return consumed
+    }
+
+    val headerDragState = rememberDraggableState { delta ->
+        applyDragDelta(delta)
+    }
+
+    val bodyNestedScroll = remember {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (!isUserTouchingBody || isDismissing) return Offset.Zero
+                if (dragOffsetPx > 0f && available.y != 0f) {
+                    val consumedY = applyDragDelta(available.y)
+                    return Offset(0f, consumedY)
+                }
+                return Offset.Zero
+            }
+
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource
+            ): Offset {
+                if (!isUserTouchingBody || isDismissing) return Offset.Zero
+                if (available.y > 0f) {
+                    val consumedY = applyDragDelta(available.y)
+                    return Offset(0f, consumedY)
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                if (dragOffsetPx > 0f) {
+                    settleSheet(velocityPx = available.y, fromHeader = false)
+                    return available
+                }
+                return Velocity.Zero
+            }
+        }
+    }
+
+    Dialog(
+        onDismissRequest = { requestDismiss() },
+        properties = DialogProperties(
+            dismissOnBackPress = true,
+            dismissOnClickOutside = false,
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
+    ) {
+        val dialogWindow = (LocalView.current.parent as? DialogWindowProvider)?.window
+        SideEffect {
+            dialogWindow?.let { win ->
+                win.setDimAmount(0f)
+                win.setLayout(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+            }
+        }
+
+        val containerColor = BottomSheetDefaults.ContainerColor
+        val scrimColor = BottomSheetDefaults.ScrimColor
+        val scrimBaseAlpha = if (scrimColor.alpha > 0f) scrimColor.alpha else 0.32f
+        val referenceHeight = if (sheetHeightPx > 0f) sheetHeightPx else initialSlidePx
+        val scrimFraction = (1f - (dragOffsetPx / referenceHeight)).coerceIn(0f, 1f)
+
+        Box(modifier = Modifier.fillMaxSize()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(scrimColor.copy(alpha = scrimBaseAlpha * scrimFraction))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = { requestDismiss() }
+                    )
+            )
+
+            Surface(
+                shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+                color = containerColor,
+                tonalElevation = 0.dp,
+                shadowElevation = 12.dp,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .heightIn(max = maxSheetHeight)
+                    .onSizeChanged { size ->
+                        if (size.height > 0) {
+                            sheetHeightPx = size.height.toFloat()
+                        }
+                    }
+                    .offset { IntOffset(0, dragOffsetPx.roundToInt()) }
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {}
+                    )
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                ) {
+                    // Pinned Drag Handle + Top Segmented Switcher (Normal / Private)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .draggable(
+                                state = headerDragState,
+                                orientation = Orientation.Vertical,
+                                onDragStopped = { velocity ->
+                                    settleSheet(velocityPx = velocity, fromHeader = true)
+                                }
                             )
+                            .padding(horizontal = 16.dp)
+                            .padding(top = 12.dp, bottom = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier.fillMaxWidth(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(2.dp),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f),
+                                modifier = Modifier.size(width = 36.dp, height = 4.dp)
+                            ) {}
+                        }
 
-                            LazyVerticalGrid(
-                                columns = GridCells.Fixed(2),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(12.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 190.dp, max = 450.dp)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
                             ) {
-                                items(tabs, key = { it.key }) { tab ->
-                                    val thumb = remember(tab.key, thumbnailVersion) { getThumbnail(tab.key) }
-                                    val host = normalizeHost(tab.url)
-                                    VisualTabCard(
-                                        tab = tab,
-                                        isSelected = tab.key == activeTabKey,
-                                        thumbnail = thumb,
-                                        favicon = favicons[host],
-                                        onSelect = {
-                                            onSelectTab(tab.key)
-                                            onDismiss()
-                                        },
-                                        onClose = { onCloseTab(tab.key) }
+                                Row(
+                                    modifier = Modifier.padding(3.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    TabModeSegmentChip(
+                                        label = "${stringResource(R.string.browser_tabs_mode_normal)} (${LocaleNumbers.integer(locale).format(tabs.size.toLong())})",
+                                        selected = gridMode == TabGridMode.NORMAL,
+                                        isPrivateStyle = false,
+                                        onClick = { gridMode = TabGridMode.NORMAL }
+                                    )
+                                    TabModeSegmentChip(
+                                        label = stringResource(R.string.browser_tabs_mode_private),
+                                        selected = gridMode == TabGridMode.PRIVATE,
+                                        isPrivateStyle = true,
+                                        onClick = { gridMode = TabGridMode.PRIVATE }
                                     )
                                 }
                             }
 
-                            AnimatedVisibility(
-                                visible = undoRecord != null,
-                                enter = slideInVertically { it } + fadeIn(),
-                                exit = slideOutVertically { it } + fadeOut()
-                            ) {
-                                Surface(
-                                    shape = RoundedCornerShape(14.dp),
-                                    color = MaterialTheme.colorScheme.inverseSurface,
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 14.dp, vertical = 6.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(
-                                            text = stringResource(R.string.browser_tab_closed_undo),
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = MaterialTheme.colorScheme.inverseOnSurface,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        TextButton(onClick = onUndoCloseTab) {
-                                            Text(
-                                                text = stringResource(R.string.browser_action_undo),
-                                                fontWeight = FontWeight.Bold,
-                                                color = MaterialTheme.colorScheme.inversePrimary
-                                            )
-                                        }
-                                        IconButton(
-                                            onClick = onDismissUndo,
-                                            modifier = Modifier.size(32.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.Close,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.inverseOnSurface,
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                TextButton(
-                                    onClick = onCloseOtherTabs,
-                                    enabled = tabs.size > 1
-                                ) {
-                                    Text(stringResource(R.string.browser_close_other_tabs))
-                                }
-                                TextButton(
+                            if (gridMode == TabGridMode.NORMAL) {
+                                FilledTonalIconButton(
                                     onClick = {
-                                        onCloseAllTabs()
+                                        onNewTab()
                                         onDismiss()
                                     },
-                                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                                    modifier = Modifier.size(40.dp)
                                 ) {
-                                    Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(17.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text(stringResource(R.string.browser_close_all_tabs))
+                                    Icon(
+                                        imageVector = Icons.Default.Add,
+                                        contentDescription = stringResource(R.string.browser_new_tab),
+                                        modifier = Modifier.size(20.dp)
+                                    )
                                 }
                             }
                         }
                     }
 
-                    TabGridMode.PRIVATE -> {
-                        val privateAccent = Color(0xFFA78BFA)
-                        Surface(
-                            shape = RoundedCornerShape(24.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f),
-                            border = BorderStroke(1.dp, privateAccent.copy(alpha = 0.45f)),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 8.dp)
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 20.dp, vertical = 24.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(56.dp)
-                                        .clip(RoundedCornerShape(18.dp))
-                                        .background(privateAccent.copy(alpha = 0.18f))
-                                        .border(1.dp, privateAccent.copy(alpha = 0.45f), RoundedCornerShape(18.dp)),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Lock,
-                                        contentDescription = null,
-                                        tint = privateAccent,
-                                        modifier = Modifier.size(28.dp)
-                                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f, fill = false)
+                            .pointerInput(Unit) {
+                                awaitPointerEventScope {
+                                    while (true) {
+                                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                                        val anyPressed = event.changes.any { it.pressed }
+                                        val wasTouching = isUserTouchingBody
+                                        isUserTouchingBody = anyPressed
+                                        if (wasTouching && !anyPressed && dragOffsetPx > 0f && !isDismissing && settleJob?.isActive != true) {
+                                            settleSheet(velocityPx = 0f, fromHeader = false)
+                                        }
+                                    }
+                                }
+                            }
+                            .nestedScroll(bodyNestedScroll)
+                            .padding(horizontal = 16.dp)
+                            .padding(bottom = 18.dp)
+                    ) {
+                        AnimatedContent(
+                            targetState = gridMode,
+                            label = "tab_grid_mode_switch"
+                        ) { mode ->
+                            when (mode) {
+                                TabGridMode.NORMAL -> {
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.browser_tabs_swipe_hint),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.padding(horizontal = 4.dp)
+                                        )
+
+                                        LazyVerticalGrid(
+                                            columns = GridCells.Fixed(2),
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .weight(1f, fill = false)
+                                                .heightIn(min = 190.dp, max = 450.dp)
+                                        ) {
+                                            items(tabs, key = { it.key }) { tab ->
+                                                val thumb = remember(tab.key, thumbnailVersion) { getThumbnail(tab.key) }
+                                                val host = normalizeHost(tab.url)
+                                                VisualTabCard(
+                                                    tab = tab,
+                                                    isSelected = tab.key == activeTabKey,
+                                                    thumbnail = thumb,
+                                                    favicon = favicons[host],
+                                                    onSelect = {
+                                                        onSelectTab(tab.key)
+                                                        onDismiss()
+                                                    },
+                                                    onClose = { onCloseTab(tab.key) }
+                                                )
+                                            }
+                                        }
+
+                                        AnimatedVisibility(
+                                            visible = undoRecord != null,
+                                            enter = slideInVertically { it } + fadeIn(),
+                                            exit = slideOutVertically { it } + fadeOut()
+                                        ) {
+                                            Surface(
+                                                shape = RoundedCornerShape(14.dp),
+                                                color = MaterialTheme.colorScheme.inverseSurface,
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Text(
+                                                        text = stringResource(R.string.browser_tab_closed_undo),
+                                                        style = MaterialTheme.typography.bodyMedium,
+                                                        color = MaterialTheme.colorScheme.inverseOnSurface,
+                                                        modifier = Modifier.weight(1f)
+                                                    )
+                                                    TextButton(onClick = onUndoCloseTab) {
+                                                        Text(
+                                                            text = stringResource(R.string.browser_action_undo),
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = MaterialTheme.colorScheme.inversePrimary
+                                                        )
+                                                    }
+                                                    IconButton(
+                                                        onClick = onDismissUndo,
+                                                        modifier = Modifier.size(32.dp)
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Default.Close,
+                                                            contentDescription = null,
+                                                            tint = MaterialTheme.colorScheme.inverseOnSurface,
+                                                            modifier = Modifier.size(16.dp)
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            TextButton(
+                                                onClick = onCloseOtherTabs,
+                                                enabled = tabs.size > 1
+                                            ) {
+                                                Text(stringResource(R.string.browser_close_other_tabs))
+                                            }
+                                            TextButton(
+                                                onClick = {
+                                                    onCloseAllTabs()
+                                                    onDismiss()
+                                                },
+                                                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                                            ) {
+                                                Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(17.dp))
+                                                Spacer(Modifier.width(4.dp))
+                                                Text(stringResource(R.string.browser_close_all_tabs))
+                                            }
+                                        }
+                                    }
                                 }
 
-                                Text(
-                                    text = stringResource(R.string.browser_private_panel_title),
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    textAlign = TextAlign.Center
-                                )
-
-                                Text(
-                                    text = stringResource(R.string.browser_private_panel_desc),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    textAlign = TextAlign.Center
-                                )
-
-                                Spacer(Modifier.height(4.dp))
-
-                                Button(
-                                    onClick = {
-                                        onDismiss()
-                                        onOpenPrivateWindow(null)
-                                    },
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = privateAccent,
-                                        contentColor = Color(0xFF140F2D)
-                                    ),
-                                    shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(min = 46.dp)
-                                ) {
-                                    Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(8.dp))
-                                    Text(
-                                        text = stringResource(R.string.browser_private_open_new),
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
-
-                                if (!currentPageUrl.isNullOrBlank()) {
-                                    OutlinedButton(
-                                        onClick = {
-                                            onDismiss()
-                                            onOpenPrivateWindow(currentPageUrl)
-                                        },
-                                        shape = RoundedCornerShape(16.dp),
-                                        border = BorderStroke(1.dp, privateAccent.copy(alpha = 0.55f)),
+                                TabGridMode.PRIVATE -> {
+                                    val privateAccent = Color(0xFFA78BFA)
+                                    Column(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .heightIn(min = 44.dp)
+                                            .verticalScroll(rememberScrollState())
                                     ) {
-                                        Icon(
-                                            imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                                            contentDescription = null,
-                                            tint = privateAccent,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                        Spacer(Modifier.width(8.dp))
-                                        Text(
-                                            text = stringResource(R.string.browser_private_open_current),
-                                            color = privateAccent,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
+                                        Surface(
+                                            shape = RoundedCornerShape(24.dp),
+                                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f),
+                                            border = BorderStroke(1.dp, privateAccent.copy(alpha = 0.45f)),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(vertical = 8.dp)
+                                        ) {
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 20.dp, vertical = 24.dp),
+                                                horizontalAlignment = Alignment.CenterHorizontally,
+                                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(56.dp)
+                                                        .clip(RoundedCornerShape(18.dp))
+                                                        .background(privateAccent.copy(alpha = 0.18f))
+                                                        .border(1.dp, privateAccent.copy(alpha = 0.45f), RoundedCornerShape(18.dp)),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.Lock,
+                                                        contentDescription = null,
+                                                        tint = privateAccent,
+                                                        modifier = Modifier.size(28.dp)
+                                                    )
+                                                }
+
+                                                Text(
+                                                    text = stringResource(R.string.browser_private_panel_title),
+                                                    style = MaterialTheme.typography.titleMedium,
+                                                    fontWeight = FontWeight.Bold,
+                                                    textAlign = TextAlign.Center
+                                                )
+
+                                                Text(
+                                                    text = stringResource(R.string.browser_private_panel_desc),
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    textAlign = TextAlign.Center
+                                                )
+
+                                                Spacer(Modifier.height(4.dp))
+
+                                                Button(
+                                                    onClick = {
+                                                        onDismiss()
+                                                        onOpenPrivateWindow(null)
+                                                    },
+                                                    colors = ButtonDefaults.buttonColors(
+                                                        containerColor = privateAccent,
+                                                        contentColor = Color(0xFF140F2D)
+                                                    ),
+                                                    shape = RoundedCornerShape(16.dp),
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .heightIn(min = 46.dp)
+                                                ) {
+                                                    Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(18.dp))
+                                                    Spacer(Modifier.width(8.dp))
+                                                    Text(
+                                                        text = stringResource(R.string.browser_private_open_new),
+                                                        fontWeight = FontWeight.Bold
+                                                    )
+                                                }
+
+                                                if (!currentPageUrl.isNullOrBlank()) {
+                                                    OutlinedButton(
+                                                        onClick = {
+                                                            onDismiss()
+                                                            onOpenPrivateWindow(currentPageUrl)
+                                                        },
+                                                        shape = RoundedCornerShape(16.dp),
+                                                        border = BorderStroke(1.dp, privateAccent.copy(alpha = 0.55f)),
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .heightIn(min = 44.dp)
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                                                            contentDescription = null,
+                                                            tint = privateAccent,
+                                                            modifier = Modifier.size(16.dp)
+                                                        )
+                                                        Spacer(Modifier.width(8.dp))
+                                                        Text(
+                                                            text = stringResource(R.string.browser_private_open_current),
+                                                            color = privateAccent,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }

@@ -34,10 +34,10 @@ class AudioTagInjector @Inject constructor(
         private const val MAX_MOOV_BYTES = 8 * 1024 * 1024
         private const val MAX_PENDING_ENTRIES = 64
     }
-
     data class InjectResult(
         val injected: Boolean,
-        val reason: String
+        val reason: String,
+        val outputFile: File? = null
     )
 
     data class PendingArtwork(
@@ -100,13 +100,13 @@ class AudioTagInjector @Inject constructor(
             pendingByUrl.remove(normalizeKey(finalUrl))
         }
     }
-
     suspend fun injectIfEligible(
         stagingFile: File,
         primaryUrl: String,
         finalUrl: String?,
         fileName: String,
-        mimeType: String?
+        mimeType: String?,
+        preserveOriginal: Boolean = false
     ): InjectResult = withContext(dispatchers.io) {
         if (!stagingFile.exists() || stagingFile.length() <= 0L) {
             return@withContext InjectResult(false, "skip_file_missing")
@@ -132,18 +132,16 @@ class AudioTagInjector @Inject constructor(
         }
 
         if (isMp3) {
-            injectIntoMp3(stagingFile, pending, fileName)
+            injectIntoMp3(stagingFile, pending, fileName, preserveOriginal)
         } else {
-            injectIntoAudioMp4(stagingFile, pending, fileName)
+            injectIntoAudioMp4(stagingFile, pending, fileName, preserveOriginal)
         }
     }
-
-    // ==================== MP3 (ID3v2.3) ====================
-
     private fun injectIntoMp3(
         stagingFile: File,
         pending: PendingArtwork,
-        fileName: String
+        fileName: String,
+        preserveOriginal: Boolean
     ): InjectResult {
         if (hasExistingApicFrame(stagingFile)) {
             return InjectResult(false, "skip_mp3_has_cover")
@@ -168,8 +166,12 @@ class AudioTagInjector @Inject constructor(
                 }
                 out.flush()
             }
-            replaceStagingFile(stagingFile, tempFile)
-            InjectResult(true, "ok_mp3_${jpegBytes.size}B")
+            if (preserveOriginal) {
+                InjectResult(true, "ok_mp3_${jpegBytes.size}B", outputFile = tempFile)
+            } else {
+                replaceStagingFile(stagingFile, tempFile)
+                InjectResult(true, "ok_mp3_${jpegBytes.size}B", outputFile = stagingFile)
+            }
         } catch (e: Exception) {
             RedactingLogger.w(TAG, "ID3 cover injection skipped: ${e.javaClass.simpleName}")
             runCatching { tempFile.delete() }
@@ -185,11 +187,11 @@ class AudioTagInjector @Inject constructor(
         val size: Long,
         val headerSize: Int
     )
-
     private fun injectIntoAudioMp4(
         stagingFile: File,
         pending: PendingArtwork,
-        fileName: String
+        fileName: String,
+        preserveOriginal: Boolean
     ): InjectResult {
         val fileLen = stagingFile.length()
         if (fileLen < 32L) return InjectResult(false, "skip_mp4_tiny")
@@ -270,9 +272,13 @@ class AudioTagInjector @Inject constructor(
                 }
                 out.flush()
             }
-            replaceStagingFile(stagingFile, tempFile)
             val boxSummary = topBoxes.take(5).joinToString(",") { it.type }
-            InjectResult(true, "ok_mp4_${jpegBytes.size}B($boxSummary)")
+            if (preserveOriginal) {
+                InjectResult(true, "ok_mp4_${jpegBytes.size}B($boxSummary)", outputFile = tempFile)
+            } else {
+                replaceStagingFile(stagingFile, tempFile)
+                InjectResult(true, "ok_mp4_${jpegBytes.size}B($boxSummary)", outputFile = stagingFile)
+            }
         } catch (e: Exception) {
             RedactingLogger.w(TAG, "MP4 cover injection skipped: ${e.javaClass.simpleName}")
             runCatching { tempFile.delete() }

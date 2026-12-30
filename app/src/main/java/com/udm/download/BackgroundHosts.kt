@@ -615,7 +615,7 @@ class QueueCoordinator @Inject constructor(
         var deferredByQuietHours = false
         var pausedByQuota = false
         var pausedBySchedule = false
-        var executedAny = false
+        val jobOutcomes = ConcurrentHashMap<Long, DownloadEngine.Result>()
 
         while (scope.isActive) {
             activeJobs.entries.removeIf { !it.value.isActive }
@@ -690,13 +690,15 @@ class QueueCoordinator @Inject constructor(
                         }
                         continue
                     }
-
                     if (!activeJobs.containsKey(item.id)) {
-                        executedAny = true
                         val job = scope.launch(dispatchers.transfer, start = CoroutineStart.LAZY) {
                             try {
-                                engine.execute(item.id, hostType)
+                                val res = engine.execute(item.id, hostType)
+                                if (res != DownloadEngine.Result.SKIPPED && res != DownloadEngine.Result.LOST_LEASE) {
+                                    jobOutcomes[item.id] = res
+                                }
                             } catch (t: Throwable) {
+                                jobOutcomes[item.id] = DownloadEngine.Result.FAILED
                                 RedactingLogger.w("QueueCoord", "Engine threw for ${item.id}: ${t.javaClass.simpleName}")
                             } finally {
                                 activeJobs.remove(item.id)
@@ -722,7 +724,11 @@ class QueueCoordinator @Inject constructor(
                     remaining = downloadDao.runnableWorkCount(System.currentTimeMillis())
                 }
                 if (remaining == 0 && downloadDao.activeTransferIds().isEmpty()) {
-                    if (executedAny && downloadDao.pendingQueueCount() == 0) {
+                    val hasCompleted = jobOutcomes.values.any { it == DownloadEngine.Result.COMPLETED }
+                    val allFinishedCleanly = jobOutcomes.values.none {
+                        it == DownloadEngine.Result.PAUSED || it == DownloadEngine.Result.FAILED
+                    }
+                    if (hasCompleted && allFinishedCleanly && downloadDao.pendingQueueCount() == 0) {
                         if (appSettings.smartScheduleEnabled && appSettings.smartScheduleStopAfterQueue) {
                             smartScheduleController.onQueueCompleted()
                         }
