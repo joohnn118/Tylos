@@ -24,6 +24,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
 import okhttp3.Dns
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
@@ -49,9 +50,8 @@ object OriginScope {
         "co.uk", "org.uk", "ac.uk", "gov.uk", "co.jp", "or.jp", "ne.jp",
         "com.au", "net.au", "org.au", "co.nz", "com.br", "com.cn", "com.tr", "co.ir"
     )
-
     fun registrableDomain(url: String): String? {
-        val host = runCatching { Uri.parse(url).host }.getOrNull()?.lowercase(Locale.US) ?: return null
+        val host = url.toHttpUrlOrNull()?.host?.lowercase(Locale.US) ?: return null
         if (host.contains(':')) return host // IPv6 literal
         val labels = host.split('.').filter { it.isNotEmpty() }
         if (labels.size == 4 && labels.all { it.toIntOrNull() in 0..255 }) {
@@ -65,29 +65,37 @@ object OriginScope {
             lastTwo
         }
     }
-    fun sameOrigin(a: String, b: String): Boolean {
-        val ua = runCatching { Uri.parse(a) }.getOrNull() ?: return false
-        val ub = runCatching { Uri.parse(b) }.getOrNull() ?: return false
-        val schemeA = ua.scheme?.lowercase(Locale.US)?.takeIf { it.isNotBlank() } ?: return false
-        val schemeB = ub.scheme?.lowercase(Locale.US)?.takeIf { it.isNotBlank() } ?: return false
-        val hostA = ua.host?.lowercase(Locale.US)?.takeIf { it.isNotBlank() } ?: return false
-        val hostB = ub.host?.lowercase(Locale.US)?.takeIf { it.isNotBlank() } ?: return false
-        return schemeA == schemeB &&
-                hostA == hostB &&
-                effectivePort(schemeA, ua.port) == effectivePort(schemeB, ub.port)
-    }
 
-    private fun effectivePort(scheme: String, port: Int): Int = when {
-        port > 0 -> port
-        scheme == "https" -> 443
-        scheme == "http" -> 80
-        else -> -1
+    fun sameOrigin(a: String, b: String): Boolean {
+        val ua = a.toHttpUrlOrNull() ?: return false
+        val ub = b.toHttpUrlOrNull() ?: return false
+        return ua.scheme.equals(ub.scheme, ignoreCase = true) &&
+                ua.host.equals(ub.host, ignoreCase = true) &&
+                ua.port == ub.port
     }
 }
+
 class HttpPolicyInterceptor : Interceptor {
     companion object {
         private const val TAG = "HttpPolicy"
         private const val MAX_REDIRECTS = 10
+        private val SHARED_TENANT_SUFFIXES = setOf(
+            "amazonaws.com", "cloudfront.net", "googleusercontent.com", "googleapis.com",
+            "github.io", "githubusercontent.com", "gitlab.io", "bitbucket.io",
+            "herokuapp.com", "r2.dev", "pages.dev", "workers.dev", "cloudflarestorage.com",
+            "azureedge.net", "windows.net", "netlify.app", "vercel.app",
+            "firebaseapp.com", "web.app", "appspot.com", "backblazeb2.com",
+            "digitaloceanspaces.com", "fastly.net", "akamaized.net", "b-cdn.net",
+            "aliyuncs.com", "myqcloud.com", "oraclecloud.com", "linodeobjects.com",
+            "wasabisys.com", "fly.dev", "onrender.com", "railway.app"
+        )
+    }
+
+    private fun isSharedTenantHost(host: String): Boolean {
+        val normalized = host.lowercase(Locale.US)
+        return SHARED_TENANT_SUFFIXES.any { suffix ->
+            normalized == suffix || normalized.endsWith(".$suffix")
+        }
     }
 
     override fun intercept(chain: Interceptor.Chain): Response {
@@ -120,22 +128,38 @@ class HttpPolicyInterceptor : Interceptor {
             response.close()
             redirectCount++
 
-            val sameOrigin = OriginScope.sameOrigin(
-                currentRequest.url.toString(),
-                nextUrl.toString()
-            )
+            val prevUrlStr = currentRequest.url.toString()
+            val nextUrlStr = nextUrl.toString()
+            val sameOrigin = OriginScope.sameOrigin(prevUrlStr, nextUrlStr)
+            val sharedTenant = isSharedTenantHost(currentRequest.url.host) || isSharedTenantHost(nextUrl.host)
+            val sameHttpsRegistrableDomain = !sharedTenant &&
+                    currentRequest.isHttps &&
+                    nextUrl.isHttps &&
+                    OriginScope.registrableDomain(prevUrlStr)?.let {
+                        it == OriginScope.registrableDomain(nextUrlStr)
+                    } == true
+
             val nextBuilder: Request.Builder = currentRequest.newBuilder().url(nextUrl)
             if (!sameOrigin) {
                 nextBuilder.removeHeader("Authorization")
-                nextBuilder.removeHeader("Cookie")
-                nextBuilder.removeHeader("Referer")
+                if (!sameHttpsRegistrableDomain) {
+                    nextBuilder.removeHeader("Cookie")
+                    nextBuilder.removeHeader("Referer")
+                }
             }
             currentRequest = nextBuilder.build()
             response = chain.proceed(currentRequest)
         }
+
+        if (response.isRedirect && redirectCount >= MAX_REDIRECTS) {
+            response.close()
+            throw IOException("Too many redirects")
+        }
+
         return response
     }
 }
+
 @Qualifier
 @Retention(AnnotationRetention.BINARY)
 annotation class SegmentedHttpClient
@@ -183,6 +207,7 @@ object CachingDns : Dns {
         cache.clear()
     }
 }
+
 private object TunedSocketFactory : SocketFactory() {
     private const val RECEIVE_BUFFER_BYTES = 512 * 1024
     private val delegate: SocketFactory = getDefault()
@@ -251,9 +276,9 @@ class HostProfileCache @Inject constructor() {
         var effective = reduced
         profiles.compute(key) { _, existing ->
             val nextCap = if (existing != null && (now - existing.updatedAtElapsedMs) < PROFILE_TTL_MS) {
-                minOf(existing.maxConnectionsCap, reduced).coerceAtLeast(MIN_THROTTLED_CONNECTIONS)
+                minOf(existing.maxConnectionsCap, reduced).coerceAtLeast(1)
             } else {
-                reduced.coerceAtLeast(MIN_THROTTLED_CONNECTIONS)
+                reduced.coerceAtLeast(1)
             }
             effective = nextCap
             Profile(maxConnectionsCap = nextCap, updatedAtElapsedMs = now)
@@ -261,6 +286,7 @@ class HostProfileCache @Inject constructor() {
         RedactingLogger.w("HostProfile", "Throttled host cap -> $effective connections")
         return effective
     }
+
     fun recordSuccess(host: String, usedConnections: Int) {
         val key = normalizeKey(host)
         if (key.isEmpty()) return
@@ -357,8 +383,8 @@ object NetworkModule {
             .socketFactory(TunedSocketFactory)
             .protocols(listOf(Protocol.HTTP_1_1))
             .dns(CachingDns)
-            .connectTimeout(12, TimeUnit.SECONDS)
-            .readTimeout(25, TimeUnit.SECONDS)
+            .connectTimeout(22, TimeUnit.SECONDS)
+            .readTimeout(35, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .followRedirects(false)
@@ -373,6 +399,7 @@ object NetworkModule {
             .build()
     }
 }
+
 data class ConnectivitySnapshot(
     val isConnected: Boolean,
     val type: NetworkType,
@@ -409,7 +436,12 @@ class ConnectivityObserver @Inject constructor(
                                 !it.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
                                 hasPhysicalTransport(it)
                     }
-                    .sortedBy { transportPriority(it) }
+                    .sortedWith(
+                        compareBy<NetworkCapabilities>(
+                            { !it.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) },
+                            { transportPriority(it) }
+                        )
+                    )
                     .firstOrNull()
                 if (underlyingCaps != null) {
                     effectiveCaps = underlyingCaps
@@ -533,6 +565,7 @@ class CapabilityProber @Inject constructor(
     private val activeCalls: ActiveTransferRegistry
 ) {
     private enum class ProbeMethod { RANGE_GET, HEAD, PLAIN_GET }
+
     suspend fun probe(
         url: String,
         allowInsecureHttp: Boolean,
@@ -550,6 +583,7 @@ class CapabilityProber @Inject constructor(
 
         return executeProbe(url, ProbeMethod.PLAIN_GET, allowInsecureHttp, extraHeaders, downloadId, clientOverride)
     }
+
     fun probeHeadLightweight(
         url: String,
         allowInsecureHttp: Boolean,
@@ -566,9 +600,9 @@ class CapabilityProber @Inject constructor(
         val headReq = Request.Builder()
             .url(url)
             .head()
+            .apply { applySafeExtraHeaders(this, extraHeaders) }
             .header("Accept-Encoding", "identity")
             .tag(AllowHttpTag::class.java, AllowHttpTag(allowInsecureHttp))
-            .apply { extraHeaders.forEach { (k, v) -> header(k, v) } }
             .build()
 
         val fromHead = runCatching {
@@ -583,10 +617,10 @@ class CapabilityProber @Inject constructor(
         val rangeReq = Request.Builder()
             .url(url)
             .get()
+            .apply { applySafeExtraHeaders(this, extraHeaders) }
             .header("Accept-Encoding", "identity")
             .header("Range", "bytes=0-0")
             .tag(AllowHttpTag::class.java, AllowHttpTag(allowInsecureHttp))
-            .apply { extraHeaders.forEach { (k, v) -> header(k, v) } }
             .build()
 
         val rangeCall = fastClient.newCall(rangeReq)
@@ -595,13 +629,14 @@ class CapabilityProber @Inject constructor(
                 if (!resp.isSuccessful && resp.code != 206) return@use null
                 val total = parseTotalBytes(resp.header("Content-Length"), resp.header("Content-Range"), resp.code)
                     ?.takeIf { it > 0L }
-                if (resp.code != 206) {
+                if (resp.code != 206 || (resp.body?.contentLength() ?: -1L) != 1L) {
                     runCatching { rangeCall.cancel() }
                 }
                 total
             }
         }.getOrNull()
     }
+
     private fun shouldStopFallback(error: AppError, method: ProbeMethod): Boolean {
         if (error.errorClass == ErrorClass.POLICY ||
             error.code == "probe_aborted" ||
@@ -627,9 +662,9 @@ class CapabilityProber @Inject constructor(
     ): AppResult<ProbeMetadata> {
         val builder = Request.Builder()
             .url(url)
+            .apply { applySafeExtraHeaders(this, extraHeaders) }
             .header("Accept-Encoding", "identity")
             .tag(AllowHttpTag::class.java, AllowHttpTag(allowInsecureHttp))
-        extraHeaders.forEach { (k, v) -> builder.header(k, v) }
 
         when (method) {
             ProbeMethod.RANGE_GET -> builder.get().header("Range", "bytes=0-0")
@@ -654,12 +689,22 @@ class CapabilityProber @Inject constructor(
                 val contentRange = resp.header("Content-Range")
                 val acceptRanges = resp.header("Accept-Ranges")?.lowercase(Locale.US)
                 val isChunked = resp.header("Transfer-Encoding")?.lowercase(Locale.US)?.contains("chunked") == true
+                val contentEncoding = resp.header("Content-Encoding")?.trim()
+                val isCompressed = !contentEncoding.isNullOrEmpty() &&
+                        !contentEncoding.equals("identity", ignoreCase = true)
 
-                val honoursRange = resp.code == 206 && contentRange != null
+                val rangeStartsAtZero = contentRange?.trim()
+                    ?.takeIf { it.startsWith("bytes", ignoreCase = true) }
+                    ?.substring(5)
+                    ?.trim()
+                    ?.startsWith("0-") == true
+                val honoursRange = resp.code == 206 &&
+                        contentRange != null &&
+                        (method != ProbeMethod.RANGE_GET || rangeStartsAtZero)
                 val advertisesRange = acceptRanges == "bytes"
                 val supportsRange = when (method) {
-                    ProbeMethod.RANGE_GET -> honoursRange && !isChunked
-                    ProbeMethod.HEAD -> (honoursRange || advertisesRange) && !isChunked
+                    ProbeMethod.RANGE_GET -> honoursRange && !isChunked && !isCompressed
+                    ProbeMethod.HEAD -> (honoursRange || advertisesRange) && !isChunked && !isCompressed
                     ProbeMethod.PLAIN_GET -> false
                 }
 
@@ -696,8 +741,10 @@ class CapabilityProber @Inject constructor(
                     isChunked = isChunked
                 )
 
-                // Avoid draining a potentially huge body if a server returned 200 OK to GET/Range-GET.
-                if (method != ProbeMethod.HEAD && resp.code != 206) {
+                // Avoid draining a potentially huge body if a server returned 200 OK or >1B to GET/Range-GET.
+                val shouldCancelBody = method != ProbeMethod.HEAD &&
+                        (resp.code != 206 || (resp.body?.contentLength() ?: -1L) != 1L)
+                if (shouldCancelBody) {
                     runCatching { call.cancel() }
                 }
 
@@ -715,6 +762,18 @@ class CapabilityProber @Inject constructor(
         } finally {
             if (downloadId != null) {
                 activeCalls.unregister(downloadId, call)
+            }
+        }
+    }
+
+    private fun applySafeExtraHeaders(builder: Request.Builder, extraHeaders: Map<String, String>) {
+        extraHeaders.forEach { (k, v) ->
+            if (!k.equals("Range", ignoreCase = true) &&
+                !k.equals("If-Range", ignoreCase = true) &&
+                !k.equals("Accept-Encoding", ignoreCase = true) &&
+                !k.equals("Connection", ignoreCase = true)
+            ) {
+                builder.header(k, v)
             }
         }
     }

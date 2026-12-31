@@ -177,6 +177,11 @@ class TorrentTransferRunner @Inject constructor(
                 }
                 if (stopRequested.get()) {
                     val latestRow = downloadDao.getById(downloadId)
+                    if (latestRow != null && latestRow.ownerToken != leaseToken && !latestRow.status.isTerminal) {
+                        leaseLost.set(true)
+                        pauseReason = PauseReason.SYSTEM
+                        break
+                    }
                     if (latestRow == null ||
                         latestRow.requestedAction == RequestedAction.CANCEL ||
                         latestRow.status == DownloadStatus.CANCELLED
@@ -212,13 +217,12 @@ class TorrentTransferRunner @Inject constructor(
                         }
                     }
                 }
-
                 val liveWifiOnly = task.wifiOnlyOverride ?: (liveSettings.wifiOnlyEnabled || liveSettings.torrentWifiOnly)
                 if (!connectivity.isAllowedByPolicy(liveWifiOnly)) {
                     pauseReason = PauseReason.NETWORK
                     break
                 }
-                if (!smartScheduleController.isAllowedNow()) {
+                if (!entity.manualOverride && !smartScheduleController.isAllowedNow()) {
                     pauseReason = PauseReason.SCHEDULE_WINDOW
                     break
                 }
@@ -402,15 +406,20 @@ class TorrentTransferRunner @Inject constructor(
             }
         } finally {
             withContext(NonCancellable) {
-                if (!completedTransfer) {
-                    sessionManager.pauseAndSaveResume(infoHash, resumeFile)
-                } else {
-                    sessionManager.removeHandle(infoHash)
+                if (!leaseLost.get()) {
+                    if (!completedTransfer) {
+                        sessionManager.pauseAndSaveResume(infoHash, resumeFile)
+                    } else {
+                        sessionManager.removeHandle(infoHash)
+                    }
+                    sessionManager.clearLiveState(downloadId)
+                    sessionManager.stopSessionIfIdle()
                 }
-                sessionManager.clearLiveState(downloadId)
-                sessionManager.stopSessionIfIdle()
                 dataQuotaManager.flushNow()
             }
+        }
+        if (leaseLost.get()) {
+            return@withContext RunOutcome.Paused(PauseReason.SYSTEM)
         }
         if (failureError != null) {
             torrentDao.updatePhase(downloadId, TorrentPhase.FAILED.name, System.currentTimeMillis())
@@ -419,6 +428,10 @@ class TorrentTransferRunner @Inject constructor(
 
         if (!completedTransfer) {
             val latestRow = downloadDao.getById(downloadId)
+            if (latestRow != null && latestRow.ownerToken != leaseToken && !latestRow.status.isTerminal) {
+                leaseLost.set(true)
+                return@withContext RunOutcome.Paused(PauseReason.SYSTEM)
+            }
             if (latestRow == null ||
                 latestRow.requestedAction == RequestedAction.CANCEL ||
                 latestRow.status == DownloadStatus.CANCELLED
@@ -429,16 +442,24 @@ class TorrentTransferRunner @Inject constructor(
             return@withContext RunOutcome.Paused(pauseReason ?: PauseReason.USER)
         }
 
-        publishCompletedTorrent(downloadId, entity, selectedFiles)
+        publishCompletedTorrent(downloadId, leaseToken, entity, selectedFiles, leaseLost)
     }
 
     private suspend fun publishCompletedTorrent(
         downloadId: Long,
+        leaseToken: String,
         entity: DownloadEntity,
-        selectedFiles: List<TorrentFileSelection>
+        selectedFiles: List<TorrentFileSelection>,
+        leaseLost: AtomicBoolean
     ): RunOutcome {
         aggregator.finalizeAndRemove(downloadId)
+        if (leaseLost.get()) return RunOutcome.Paused(PauseReason.SYSTEM)
+
         val latest = downloadDao.getById(downloadId) ?: return RunOutcome.Cancelled
+        if (latest.ownerToken != leaseToken && !latest.status.isTerminal) {
+            leaseLost.set(true)
+            return RunOutcome.Paused(PauseReason.SYSTEM)
+        }
         if (latest.requestedAction == RequestedAction.CANCEL || latest.status == DownloadStatus.CANCELLED) {
             staging.deleteTorrentStaging(downloadId)
             staging.deleteTorrentMeta(downloadId)
@@ -449,9 +470,28 @@ class TorrentTransferRunner @Inject constructor(
         val liveSettings = settings.settings.first()
         val treeUri = latest.destinationTreeUri ?: liveSettings.defaultDestinationTreeUri
 
-        downloadDao.casStatus(downloadId, DownloadStatus.ACTIVE, DownloadStatus.PUBLISHING, PauseReason.NONE)
+        val movedToPublishing = downloadDao.casActiveStage(
+            id = downloadId,
+            from = DownloadStatus.ACTIVE,
+            to = DownloadStatus.PUBLISHING,
+            reason = PauseReason.NONE,
+            token = leaseToken,
+            now = System.currentTimeMillis()
+        )
+        if (movedToPublishing == 0) {
+            val current = downloadDao.getById(downloadId)
+            if (current != null && current.ownerToken != leaseToken) {
+                leaseLost.set(true)
+                return RunOutcome.Paused(PauseReason.SYSTEM)
+            }
+            return if (current == null || current.requestedAction == RequestedAction.CANCEL || current.status == DownloadStatus.CANCELLED) {
+                RunOutcome.Cancelled
+            } else {
+                RunOutcome.Paused(PauseReason.USER)
+            }
+        }
         torrentDao.updatePhase(downloadId, TorrentPhase.PUBLISHING.name, System.currentTimeMillis())
-        downloadDao.updateFinalization(downloadId, FinalizationState.PUBLISHING, null, null)
+        downloadDao.updateFinalizationForLease(downloadId, leaseToken, FinalizationState.PUBLISHING, null, null)
 
         val published = torrentPublisher.publish(
             downloadId = downloadId,
@@ -465,18 +505,46 @@ class TorrentTransferRunner @Inject constructor(
 
         return when (published) {
             is AppResult.Success -> {
-                staging.deleteTorrentStaging(downloadId)
-                staging.deleteTorrentMeta(downloadId)
                 val now = System.currentTimeMillis()
-                torrentDao.markPublished(downloadId, true, TorrentPhase.COMPLETED.name, now)
-                downloadDao.updateFinalization(downloadId, FinalizationState.PUBLISHED, published.value.primaryUri, null)
-                downloadDao.casToCompleted(downloadId, now, null)
-                RunOutcome.Completed(published.value.primaryUri, published.value.publishedFileCount)
+                val committed = downloadDao.casToCompletedPublishedForLease(
+                    id = downloadId,
+                    token = leaseToken,
+                    finishedAt = now,
+                    actualSha256 = null,
+                    publishTargetUri = published.value.primaryUri
+                )
+                if (committed > 0) {
+                    torrentDao.markPublished(downloadId, true, TorrentPhase.COMPLETED.name, now)
+                    staging.deleteTorrentStaging(downloadId)
+                    staging.deleteTorrentMeta(downloadId)
+                    RunOutcome.Completed(published.value.primaryUri, published.value.publishedFileCount)
+                } else {
+                    val current = downloadDao.getById(downloadId)
+                    if (current != null && current.ownerToken != leaseToken) {
+                        leaseLost.set(true)
+                        RunOutcome.Paused(PauseReason.SYSTEM)
+                    } else if (current == null ||
+                        current.requestedAction == RequestedAction.CANCEL ||
+                        current.status == DownloadStatus.CANCELLED
+                    ) {
+                        RunOutcome.Cancelled
+                    } else {
+                        downloadDao.updateFinalizationForLease(downloadId, leaseToken, FinalizationState.STAGED, null, null)
+                        torrentDao.updatePhase(downloadId, TorrentPhase.PAUSED.name, now)
+                        RunOutcome.Paused(PauseReason.USER)
+                    }
+                }
             }
             is AppResult.Failure -> {
-                downloadDao.updateFinalization(downloadId, FinalizationState.STAGED, null, null)
-                torrentDao.updatePhase(downloadId, TorrentPhase.FAILED.name, System.currentTimeMillis())
-                RunOutcome.Failed(published.error)
+                downloadDao.updateFinalizationForLease(downloadId, leaseToken, FinalizationState.STAGED, null, null)
+                val current = downloadDao.getById(downloadId)
+                if (current != null && current.ownerToken != leaseToken) {
+                    leaseLost.set(true)
+                    RunOutcome.Paused(PauseReason.SYSTEM)
+                } else {
+                    torrentDao.updatePhase(downloadId, TorrentPhase.FAILED.name, System.currentTimeMillis())
+                    RunOutcome.Failed(published.error)
+                }
             }
         }
     }

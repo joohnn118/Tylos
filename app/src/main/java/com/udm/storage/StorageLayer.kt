@@ -497,7 +497,6 @@ open class StorageSpaceChecker @Inject constructor(
         null
     }
 
-
     fun destinationFreeBytes(treeUri: String): Long? = runCatching {
         val uri = Uri.parse(treeUri)
         val authority = uri.authority ?: return null
@@ -719,6 +718,7 @@ class StagingManager @Inject constructor(
         }
         deleteTorrentStaging(downloadId)
     }
+
     data class StagedFileInfo(
         val file: File,
         val downloadId: Long,
@@ -733,6 +733,7 @@ class StagingManager @Inject constructor(
                 StagedFileInfo(file, id, isOrphan = id !in liveIds)
             }
             ?: emptyList()
+
     fun listOrphans(liveIds: Set<Long>): List<File> =
         listStagedFiles(liveIds).filter { it.isOrphan }.map { it.file }
 
@@ -764,7 +765,6 @@ class StagingManager @Inject constructor(
             ?: emptyList()
 
     fun privateCompletedDirectory(): File =
-
         File(spaceChecker.stagingDirectory().parentFile, "completed").apply { if (!exists()) mkdirs() }
 
     fun privateCompletedDirectory(
@@ -813,6 +813,7 @@ class StagingManager @Inject constructor(
     fun exportDirectory(): File =
         File(spaceChecker.stagingDirectory().parentFile, "exports").apply { if (!exists()) mkdirs() }
 }
+
 @Singleton
 class Publisher @Inject constructor(
     @ApplicationContext private val context: Context
@@ -895,15 +896,30 @@ class Publisher @Inject constructor(
         stagingFile: File,
         plan: Plan,
         treeUri: String,
-        onProgress: ((copiedBytes: Long, totalBytes: Long) -> Unit)? = null
+        onProgress: ((copiedBytes: Long, totalBytes: Long) -> Unit)? = null,
+        shouldContinue: () -> Boolean = { true }
     ): AppResult<String> {
         val target = DocumentFile.fromSingleUri(context, Uri.parse(plan.targetUri))
             ?: return AppResult.Failure(AppError(ErrorClass.STORAGE, "target_lost", "The destination file was lost."))
+        var backupUri: Uri? = null
         try {
-            // Stream copy runs outside the directory mutex so smaller files never stall behind huge copies.
-            if (!writeFileToUri(stagingFile, target.uri, onProgress)) {
+            if (!shouldContinue()) {
                 runCatching { target.delete() }
-                return AppResult.Failure(AppError(ErrorClass.STORAGE, "open_out_failed", "Could not write to the destination."))
+                return AppResult.Failure(AppError(ErrorClass.TRANSIENT, "publish_aborted", "Saving was interrupted."))
+            }
+            // Stream copy runs outside the directory mutex so smaller files never stall behind huge copies.
+            if (!writeFileToUri(stagingFile, target.uri, onProgress, shouldContinue)) {
+                runCatching { target.delete() }
+                return if (!shouldContinue()) {
+                    AppResult.Failure(AppError(ErrorClass.TRANSIENT, "publish_aborted", "Saving was interrupted."))
+                } else {
+                    AppResult.Failure(AppError(ErrorClass.STORAGE, "open_out_failed", "Could not write to the destination."))
+                }
+            }
+
+            if (!shouldContinue()) {
+                runCatching { target.delete() }
+                return AppResult.Failure(AppError(ErrorClass.TRANSIENT, "publish_aborted", "Saving was interrupted."))
             }
 
             val (renamedResult, fallbackUri) = mutexFor(treeUri).withLock {
@@ -911,7 +927,18 @@ class Publisher @Inject constructor(
                 val targetDir = rootTree?.let { resolveTargetDirectory(it, plan.subFolderName).first }
 
                 if (plan.overwrite) {
-                    targetDir?.findFile(plan.finalName)?.takeIf { it.uri != target.uri }?.delete()
+                    val existing = targetDir?.findFile(plan.finalName)?.takeIf { it.uri != target.uri }
+                    if (existing != null) {
+                        val backupName = ".udm_bak_${System.currentTimeMillis()}_${tempSeq.incrementAndGet()}_${plan.finalName}"
+                        val movedToBackup = runCatching {
+                            DocumentsContract.renameDocument(context.contentResolver, existing.uri, backupName)
+                        }.getOrNull()
+                        if (movedToBackup != null) {
+                            backupUri = movedToBackup
+                        } else {
+                            runCatching { existing.delete() }
+                        }
+                    }
                 }
 
                 val renamedUri: Uri? = runCatching {
@@ -925,6 +952,10 @@ class Publisher @Inject constructor(
                 }.getOrNull()
 
                 if (renamedUri != null) {
+                    backupUri?.let { bak ->
+                        runCatching { DocumentFile.fromSingleUri(context, bak)?.delete() }
+                        backupUri = null
+                    }
                     return@withLock AppResult.Success(renamedUri.toString()) to null
                 }
 
@@ -937,23 +968,46 @@ class Publisher @Inject constructor(
                 return renamedResult
             }
 
-            if (fallbackUri != null && writeFileToUri(stagingFile, fallbackUri, onProgress)) {
+            if (fallbackUri != null && shouldContinue() &&
+                writeFileToUri(stagingFile, fallbackUri, onProgress, shouldContinue)
+            ) {
                 runCatching { target.delete() }
+                backupUri?.let { bak ->
+                    runCatching { DocumentFile.fromSingleUri(context, bak)?.delete() }
+                    backupUri = null
+                }
                 return AppResult.Success(fallbackUri.toString())
             }
 
             if (fallbackUri != null) {
                 runCatching { DocumentFile.fromSingleUri(context, fallbackUri)?.delete() }
             }
-            RedactingLogger.e(TAG, "Rename and fallback create both failed; cleaning up temp target")
+            restoreBackupIfPresent(treeUri, backupUri, plan.finalName)
+            backupUri = null
             runCatching { target.delete() }
+            if (!shouldContinue()) {
+                return AppResult.Failure(AppError(ErrorClass.TRANSIENT, "publish_aborted", "Saving was interrupted."))
+            }
+            RedactingLogger.e(TAG, "Rename and fallback create both failed; cleaning up temp target")
             return AppResult.Failure(
                 AppError(ErrorClass.STORAGE, "rename_failed", "Could not rename the file to its final name.")
             )
         } catch (e: Exception) {
             RedactingLogger.e(TAG, "Publish commit failed: ${e.javaClass.simpleName}")
+            restoreBackupIfPresent(treeUri, backupUri, plan.finalName)
             runCatching { target.delete() }
             return AppResult.Failure(AppError(ErrorClass.STORAGE, "commit_failed", "Could not finish saving the file."))
+        }
+    }
+
+    private suspend fun restoreBackupIfPresent(treeUri: String, backupUri: Uri?, finalName: String) {
+        if (backupUri == null) return
+        mutexFor(treeUri).withLock {
+            runCatching {
+                DocumentsContract.renameDocument(context.contentResolver, backupUri, finalName)
+            }.onFailure { err ->
+                RedactingLogger.w(TAG, "Could not restore overwrite backup: ${err.javaClass.simpleName}")
+            }
         }
     }
 
@@ -978,25 +1032,37 @@ class Publisher @Inject constructor(
             rootTree to null
         }
     }
+
     private fun writeFileToUri(
         source: File,
         destinationUri: Uri,
-        onProgress: ((copiedBytes: Long, totalBytes: Long) -> Unit)? = null
+        onProgress: ((copiedBytes: Long, totalBytes: Long) -> Unit)? = null,
+        shouldContinue: () -> Boolean = { true }
     ): Boolean {
+        if (!shouldContinue()) return false
         val total = source.length().coerceAtLeast(0L)
         onProgress?.invoke(0L, total)
 
+        var aborted = false
         val zeroCopySuccess = runCatching {
-            val pfd = runCatching { context.contentResolver.openFileDescriptor(destinationUri, "wt") }.getOrNull()
-                ?: context.contentResolver.openFileDescriptor(destinationUri, "w")
-                ?: return@runCatching false
+            val (pfd, usedTruncate) = runCatching {
+                context.contentResolver.openFileDescriptor(destinationUri, "wt")?.let { it to true }
+            }.getOrNull() ?: context.contentResolver.openFileDescriptor(destinationUri, "w")?.let { it to false }
+            ?: return@runCatching false
             pfd.use { descriptor ->
                 FileInputStream(source).channel.use { srcChannel ->
                     FileOutputStream(descriptor.fileDescriptor).channel.use { dstChannel ->
+                        if (!usedTruncate) {
+                            runCatching { dstChannel.truncate(0L) }
+                        }
                         var position = 0L
                         var lastEmitMs = SystemClock.elapsedRealtime()
                         val chunkBytes = 4L * 1024L * 1024L
                         while (position < total) {
+                            if (!shouldContinue()) {
+                                aborted = true
+                                return@runCatching false
+                            }
                             val transferred = srcChannel.transferTo(position, minOf(chunkBytes, total - position), dstChannel)
                             if (transferred <= 0L) break
                             position += transferred
@@ -1008,7 +1074,11 @@ class Publisher @Inject constructor(
                                 }
                             }
                         }
-                        if (position < total) return@runCatching false
+                        if (!shouldContinue()) {
+                            aborted = true
+                            return@runCatching false
+                        }
+                        if (position != total) return@runCatching false
                         runCatching { dstChannel.force(false) }
                         true
                     }
@@ -1020,14 +1090,21 @@ class Publisher @Inject constructor(
             onProgress?.invoke(total, total)
             return true
         }
+        if (aborted || !shouldContinue()) {
+            return false
+        }
 
-        val out = openTruncatedOutputStream(destinationUri) ?: return false
+        val (out, usedTruncate) = openTruncatedOutputStream(destinationUri) ?: return false
         var copied = 0L
         var lastEmitMs = SystemClock.elapsedRealtime()
         out.use { stream ->
+            if (!usedTruncate && stream is FileOutputStream) {
+                runCatching { stream.channel.truncate(0L) }
+            }
             FileInputStream(source).use { input ->
                 val buffer = ByteArray(COPY_BUFFER_BYTES)
                 while (true) {
+                    if (!shouldContinue()) return false
                     val read = input.read(buffer)
                     if (read == -1) break
                     stream.write(buffer, 0, read)
@@ -1040,15 +1117,22 @@ class Publisher @Inject constructor(
                         }
                     }
                 }
+                if (!shouldContinue()) return false
                 stream.flush()
+                if (stream is FileOutputStream) {
+                    runCatching { stream.fd.sync() }
+                }
             }
         }
+        if (copied != total) return false
         onProgress?.invoke(total, total)
         return true
     }
-    private fun openTruncatedOutputStream(uri: Uri): OutputStream? =
-        runCatching { context.contentResolver.openOutputStream(uri, "wt") }.getOrNull()
-            ?: context.contentResolver.openOutputStream(uri, "w")
+
+    private fun openTruncatedOutputStream(uri: Uri): Pair<OutputStream, Boolean>? =
+        runCatching { context.contentResolver.openOutputStream(uri, "wt")?.let { it to true } }.getOrNull()
+            ?: context.contentResolver.openOutputStream(uri, "w")?.let { it to false }
+
     @RequiresApi(Build.VERSION_CODES.Q)
     suspend fun publishToPublicDownloads(
         stagingFile: File,
@@ -1058,8 +1142,12 @@ class Publisher @Inject constructor(
         category: FileCategory? = null,
         folderRoutingEnabled: Boolean = false,
         onTargetCreated: (suspend (String) -> Unit)? = null,
-        onProgress: ((copiedBytes: Long, totalBytes: Long) -> Unit)? = null
+        onProgress: ((copiedBytes: Long, totalBytes: Long) -> Unit)? = null,
+        shouldContinue: () -> Boolean = { true }
     ): AppResult<String> {
+        if (!shouldContinue()) {
+            return AppResult.Failure(AppError(ErrorClass.TRANSIENT, "publish_aborted", "Saving was interrupted."))
+        }
         val safeName = FileNameSanitizer.sanitize(desiredName)
         val subFolder = if (folderRoutingEnabled && category != null) {
             CategoryFolderRouter.folderNameFor(category)
@@ -1076,6 +1164,7 @@ class Publisher @Inject constructor(
 
         val insertResult = mutexFor("mediastore:$relativePath").withLock {
             val existingMap = listMediaStoreDisplayNames(relativePath)
+            var stagedOverwrite = false
             val resolvedName = when {
                 safeName !in existingMap -> safeName
                 policy == DuplicatePolicy.SKIP -> {
@@ -1084,14 +1173,8 @@ class Publisher @Inject constructor(
                     )
                 }
                 policy == DuplicatePolicy.OVERWRITE -> {
-                    val existingId = existingMap[safeName]
-                    val deleted = if (existingId != null) {
-                        val existingUri = ContentUris.withAppendedId(MediaStore.Downloads.EXTERNAL_CONTENT_URI, existingId)
-                        runCatching { context.contentResolver.delete(existingUri, null, null) > 0 }.getOrDefault(false)
-                    } else {
-                        false
-                    }
-                    if (deleted) safeName else nextUniqueMediaName(safeName, existingMap.keys)
+                    stagedOverwrite = true
+                    buildTempMediaName(safeName)
                 }
                 else -> nextUniqueMediaName(safeName, existingMap.keys)
             }
@@ -1109,24 +1192,87 @@ class Publisher @Inject constructor(
             }.getOrNull() ?: return@withLock AppResult.Failure(
                 AppError(ErrorClass.STORAGE, "create_failed", "Could not create the file in Download/Tylos.")
             )
-            AppResult.Success(inserted)
+            AppResult.Success(inserted to stagedOverwrite)
         }
         if (insertResult is AppResult.Failure) return insertResult
-        val targetUri = (insertResult as AppResult.Success).value
+        val (targetUri, stagedOverwrite) = (insertResult as AppResult.Success).value
         onTargetCreated?.invoke(targetUri.toString())
 
         return try {
-            if (!writeFileToUri(stagingFile, targetUri, onProgress)) {
+            if (!shouldContinue()) {
                 runCatching { context.contentResolver.delete(targetUri, null, null) }
-                return AppResult.Failure(
-                    AppError(ErrorClass.STORAGE, "open_out_failed", "Could not write to Download/Tylos.")
-                )
+                return AppResult.Failure(AppError(ErrorClass.TRANSIENT, "publish_aborted", "Saving was interrupted."))
             }
-            val clearPending = ContentValues().apply {
-                put(MediaStore.MediaColumns.IS_PENDING, 0)
+            if (!writeFileToUri(stagingFile, targetUri, onProgress, shouldContinue)) {
+                runCatching { context.contentResolver.delete(targetUri, null, null) }
+                return if (!shouldContinue()) {
+                    AppResult.Failure(AppError(ErrorClass.TRANSIENT, "publish_aborted", "Saving was interrupted."))
+                } else {
+                    AppResult.Failure(
+                        AppError(ErrorClass.STORAGE, "open_out_failed", "Could not write to Download/Tylos.")
+                    )
+                }
             }
-            context.contentResolver.update(targetUri, clearPending, null, null)
-            AppResult.Success(targetUri.toString())
+            if (!shouldContinue()) {
+                runCatching { context.contentResolver.delete(targetUri, null, null) }
+                return AppResult.Failure(AppError(ErrorClass.TRANSIENT, "publish_aborted", "Saving was interrupted."))
+            }
+            if (!stagedOverwrite) {
+                val clearPending = ContentValues().apply {
+                    put(MediaStore.MediaColumns.IS_PENDING, 0)
+                }
+                context.contentResolver.update(targetUri, clearPending, null, null)
+                AppResult.Success(targetUri.toString())
+            } else {
+                mutexFor("mediastore:$relativePath").withLock {
+                    if (!shouldContinue()) {
+                        runCatching { context.contentResolver.delete(targetUri, null, null) }
+                        return@withLock AppResult.Failure(
+                            AppError(ErrorClass.TRANSIENT, "publish_aborted", "Saving was interrupted.")
+                        )
+                    }
+                    val targetId = runCatching { ContentUris.parseId(targetUri) }.getOrNull()
+                    val currentMap = listMediaStoreDisplayNames(relativePath)
+                    val existingId = currentMap[safeName]?.takeIf { it != targetId }
+                    val finalDisplayName = if (existingId == null) {
+                        safeName
+                    } else {
+                        val existingUri = ContentUris.withAppendedId(MediaStore.Downloads.EXTERNAL_CONTENT_URI, existingId)
+                        val deleted = runCatching {
+                            context.contentResolver.delete(existingUri, null, null) > 0
+                        }.getOrDefault(false)
+                        if (deleted) safeName else nextUniqueMediaName(safeName, currentMap.keys)
+                    }
+
+                    val finalizeValues = ContentValues().apply {
+                        put(MediaStore.MediaColumns.DISPLAY_NAME, finalDisplayName)
+                        put(MediaStore.MediaColumns.IS_PENDING, 0)
+                    }
+                    val updated = runCatching {
+                        context.contentResolver.update(targetUri, finalizeValues, null, null)
+                    }.getOrDefault(0)
+                    if (updated > 0) {
+                        AppResult.Success(targetUri.toString())
+                    } else {
+                        val fallbackName = nextUniqueMediaName(safeName, listMediaStoreDisplayNames(relativePath).keys)
+                        val fallbackValues = ContentValues().apply {
+                            put(MediaStore.MediaColumns.DISPLAY_NAME, fallbackName)
+                            put(MediaStore.MediaColumns.IS_PENDING, 0)
+                        }
+                        val fallbackUpdated = runCatching {
+                            context.contentResolver.update(targetUri, fallbackValues, null, null)
+                        }.getOrDefault(0)
+                        if (fallbackUpdated > 0) {
+                            AppResult.Success(targetUri.toString())
+                        } else {
+                            runCatching { context.contentResolver.delete(targetUri, null, null) }
+                            AppResult.Failure(
+                                AppError(ErrorClass.STORAGE, "commit_failed", "Could not finish saving the file.")
+                            )
+                        }
+                    }
+                }
+            }
         } catch (e: Exception) {
             RedactingLogger.e(TAG, "MediaStore publish failed: ${e.javaClass.simpleName}")
             runCatching { context.contentResolver.delete(targetUri, null, null) }
@@ -1162,7 +1308,6 @@ class Publisher @Inject constructor(
         }
         result
     }.getOrDefault(emptyMap())
-
     private fun nextUniqueMediaName(safe: String, existingNames: Set<String>): String {
         var index = 1
         var candidate = FileNameSanitizer.withSuffix(safe, index)
@@ -1171,6 +1316,11 @@ class Publisher @Inject constructor(
             candidate = FileNameSanitizer.withSuffix(safe, index)
         }
         return candidate
+    }
+
+    private fun buildTempMediaName(safeName: String): String {
+        val seq = tempSeq.incrementAndGet()
+        return FileNameSanitizer.sanitize("tylos_tmp_${System.currentTimeMillis()}_${seq}_$safeName")
     }
 
     fun cleanupInterrupted(targetUri: String?) {
@@ -1184,7 +1334,6 @@ class Publisher @Inject constructor(
             }
         }.onFailure { RedactingLogger.w(TAG, "Interrupted-publish cleanup failed") }
     }
-
 
     private fun listChildDisplayNames(dir: DocumentFile): Set<String>? = runCatching {
         val docId = DocumentsContract.getDocumentId(dir.uri)
@@ -1244,16 +1393,20 @@ class Publisher @Inject constructor(
 class Sha256Verifier @Inject constructor(
     @ApplicationContext private val context: Context
 ) {
-    fun hash(file: File): String {
+    fun hash(file: File): String = hashOrNull(file) { true }!!
+
+    fun hashOrNull(file: File, shouldContinue: () -> Boolean): String? {
         val digest = MessageDigest.getInstance("SHA-256")
         FileInputStream(file).use { input ->
             val buf = ByteArray(64 * 1024)
             while (true) {
+                if (!shouldContinue()) return null
                 val read = input.read(buf)
                 if (read == -1) break
                 digest.update(buf, 0, read)
             }
         }
+        if (!shouldContinue()) return null
         return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
@@ -1437,16 +1590,24 @@ class MigrationWorker(
             }
             val plan = (reserve as AppResult.Success).value
             downloadDao.updateFinalization(row.id, FinalizationState.PUBLISHING, plan.targetUri, plan.tempName)
-
             when (val commit = publisher.commit(file, plan, treeUri)) {
                 is AppResult.Success -> {
-                    stagingManager.delete(row.id)
-                    completedFile?.delete()
-                    if (uriFile != null && uriFile != stagingFile && uriFile != completedFile) {
-                        uriFile.delete()
+                    val marked = runCatching {
+                        downloadDao.markMigratedToTree(row.id, treeUri, commit.value)
+                    }.getOrDefault(0)
+                    if (marked > 0) {
+                        stagingManager.delete(row.id)
+                        completedFile?.delete()
+                        if (uriFile != null && uriFile != stagingFile && uriFile != completedFile) {
+                            uriFile.delete()
+                        }
+                        RedactingLogger.d(TAG, "Migrated download ${row.id}")
+                    } else {
+                        publisher.cleanupInterrupted(commit.value)
+                        downloadDao.updateFinalization(row.id, FinalizationState.STAGED, null, null)
+                        RedactingLogger.w(TAG, "Migration DB commit failed for ${row.id}")
+                        failed++
                     }
-                    downloadDao.markMigratedToTree(row.id, treeUri, commit.value)
-                    RedactingLogger.d(TAG, "Migrated download ${row.id}")
                 }
                 is AppResult.Failure -> {
                     publisher.cleanupInterrupted(plan.targetUri)

@@ -65,6 +65,7 @@ data class RuntimeSiteProfile(
     val authUsername: String,
     val authPassword: String?
 )
+
 data class ProxySnapshot(
     val config: NativeProxyController.Config = NativeProxyController.Config(),
     val bypassHosts: List<String> = emptyList(),
@@ -85,6 +86,7 @@ data class PerLinkProxyConfig(
     val username: String? = null,
     val password: String? = null
 )
+
 sealed interface ProxyTestResult {
     data class Success(val latencyMs: Long, val httpCode: Int) : ProxyTestResult
     data object InvalidConfig : ProxyTestResult
@@ -164,6 +166,7 @@ class NativeProxyController @Inject constructor(
         private const val TEST_CONNECT_TIMEOUT_SEC = 8L
         private const val TEST_READ_TIMEOUT_SEC = 8L
         private const val TEST_CALL_TIMEOUT_SEC = 12L
+        private const val MAX_PER_LINK_SOCKS_ENTRIES = 64
 
         fun normalizeProxyHost(raw: String): String {
             val trimmed = raw.trim().lowercase(Locale.US)
@@ -173,6 +176,7 @@ class NativeProxyController @Inject constructor(
                 trimmed
             }
         }
+
         fun isValidHostAndPort(rawHost: String, port: Int): Boolean {
             val host = normalizeProxyHost(rawHost)
             return host.isNotBlank() &&
@@ -243,7 +247,6 @@ class NativeProxyController @Inject constructor(
         }
     }
 
-
     private val current = AtomicReference(Config())
     private val profiles = AtomicReference<List<RuntimeSiteProfile>>(emptyList())
     private val pools = CopyOnWriteArrayList<ConnectionPool>()
@@ -251,13 +254,18 @@ class NativeProxyController @Inject constructor(
     private val socksAuthLock = Any()
     private val testSocksAuth = AtomicReference<Config?>(null)
     private val perLinkSocksAuth = ConcurrentHashMap<String, Config>()
+    private val perLinkSocksUnowned = HashMap<String, Config>()
+    private val perLinkSocksByDownload = HashMap<Long, Pair<String, Config>>()
+    private val perLinkSocksOwners = HashMap<String, LinkedHashSet<Long>>()
     private val testMutex = Mutex()
+
     @Volatile private var configuredNativeSecretBlob: String? = null
     @Volatile private var configuredNativeUsername: String = ""
     @Volatile private var configuredProfilesJson: String? = null
     @Volatile private var cachedProxySecret: String? = null
     @Volatile private var socksAuthInstalled: Boolean = false
     @Volatile private var applyToBrowserEnabled: Boolean = true
+
     val httpAuthenticator: Authenticator = Authenticator { _: Route?, response: Response ->
         val c = current.get()
         if (c.mode != Mode.HTTP || c.username.isNullOrBlank() || response.request.header("Proxy-Authorization") != null) {
@@ -316,6 +324,7 @@ class NativeProxyController @Inject constructor(
             .filter { it.isNotBlank() }
             .distinct()
             .toList()
+
     fun snapshot(): ProxySnapshot = ProxySnapshot(
         config = current.get(),
         bypassHosts = bypassHosts(),
@@ -576,6 +585,7 @@ class NativeProxyController @Inject constructor(
             }
         }
     }
+
     fun sealPerLinkPassword(aliasKey: String, rawPassword: String?): String? {
         val password = rawPassword?.takeIf { it.isNotEmpty() } ?: return null
         return runCatching {
@@ -619,7 +629,14 @@ class NativeProxyController @Inject constructor(
      * Returns a lightweight derived client sharing OkHttp's Dispatcher and ConnectionPool.
      * For [PerLinkProxyMode.DEFAULT], returns [baseClient] untouched with zero overhead.
      */
-    fun clientFor(baseClient: OkHttpClient, perLink: PerLinkProxyConfig): OkHttpClient {
+    fun clientFor(
+        baseClient: OkHttpClient,
+        perLink: PerLinkProxyConfig,
+        downloadId: Long? = null
+    ): OkHttpClient {
+        if (perLink.mode != PerLinkProxyMode.SOCKS5 && downloadId != null) {
+            releasePerLinkProxy(downloadId)
+        }
         return when (perLink.mode) {
             PerLinkProxyMode.DEFAULT -> baseClient
             PerLinkProxyMode.DIRECT -> baseClient.newBuilder()
@@ -642,29 +659,83 @@ class NativeProxyController @Inject constructor(
                                 .build()
                         }
                     }
+                } else {
+                    builder.proxyAuthenticator(Authenticator.NONE)
                 }
                 builder.build()
             }
             PerLinkProxyMode.SOCKS5 -> {
                 if (!isValidHostAndPort(perLink.host, perLink.port)) return baseClient
                 if (!perLink.username.isNullOrBlank() && !perLink.password.isNullOrEmpty()) {
+                    val key = "${perLink.host}:${perLink.port}"
+                    val cfg = Config(
+                        mode = Mode.SOCKS5,
+                        host = perLink.host,
+                        port = perLink.port,
+                        username = perLink.username,
+                        password = perLink.password
+                    )
                     synchronized(socksAuthLock) {
-                        if (perLinkSocksAuth.size >= 64) perLinkSocksAuth.clear()
-                        perLinkSocksAuth["${perLink.host}:${perLink.port}"] = Config(
-                            mode = Mode.SOCKS5,
-                            host = perLink.host,
-                            port = perLink.port,
-                            username = perLink.username,
-                            password = perLink.password
-                        )
+                        if (downloadId != null) {
+                            releasePerLinkProxyLocked(downloadId)
+                        }
+                        if (perLinkSocksAuth.size >= MAX_PER_LINK_SOCKS_ENTRIES && !perLinkSocksAuth.containsKey(key)) {
+                            val evictableKeys = perLinkSocksAuth.keys.filter { k ->
+                                perLinkSocksOwners[k].isNullOrEmpty()
+                            }
+                            evictableKeys.forEach { k ->
+                                perLinkSocksAuth.remove(k)
+                                perLinkSocksUnowned.remove(k)
+                            }
+                        }
+                        perLinkSocksAuth[key] = cfg
+                        if (downloadId != null) {
+                            perLinkSocksByDownload[downloadId] = key to cfg
+                            perLinkSocksOwners.getOrPut(key) { LinkedHashSet() }.add(downloadId)
+                        } else {
+                            perLinkSocksUnowned[key] = cfg
+                        }
                         syncJvmAuthenticatorLocked()
                     }
+                } else if (downloadId != null) {
+                    releasePerLinkProxy(downloadId)
                 }
                 baseClient.newBuilder()
                     .proxy(Proxy(Proxy.Type.SOCKS, InetSocketAddress.createUnresolved(perLink.host, perLink.port)))
                     .build()
             }
         }
+    }
+
+    fun releasePerLinkProxy(downloadId: Long) {
+        synchronized(socksAuthLock) {
+            if (releasePerLinkProxyLocked(downloadId)) {
+                syncJvmAuthenticatorLocked()
+            }
+        }
+    }
+
+    private fun releasePerLinkProxyLocked(downloadId: Long): Boolean {
+        val prev = perLinkSocksByDownload.remove(downloadId) ?: return false
+        val (key, _) = prev
+        val owners = perLinkSocksOwners[key]
+        owners?.remove(downloadId)
+        if (owners.isNullOrEmpty()) {
+            perLinkSocksOwners.remove(key)
+            val unownedCfg = perLinkSocksUnowned[key]
+            if (unownedCfg != null) {
+                perLinkSocksAuth[key] = unownedCfg
+            } else {
+                perLinkSocksAuth.remove(key)
+            }
+        } else {
+            owners.lastOrNull()?.let { remainingId ->
+                perLinkSocksByDownload[remainingId]?.second?.let { remainingCfg ->
+                    perLinkSocksAuth[key] = remainingCfg
+                }
+            }
+        }
+        return true
     }
 
     private fun syncJvmAuthenticatorLocked() {

@@ -1,7 +1,9 @@
 package com.udm.download
 
 import android.os.SystemClock
+import android.system.ErrnoException
 import android.system.Os
+import android.system.OsConstants
 import com.udm.common.*
 import com.udm.data.*
 import com.udm.network.AllowHttpTag
@@ -40,36 +42,100 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.coroutines.coroutineContext
 
+class StagingIoException(
+    val isNoSpace: Boolean,
+    cause: Throwable
+) : IOException(cause.message, cause)
+
+internal fun isNoSpaceError(throwable: Throwable): Boolean {
+    var cur: Throwable? = throwable
+    var depth = 0
+    while (cur != null && depth < 8) {
+        if (cur is ErrnoException && cur.errno == OsConstants.ENOSPC) return true
+        val msg = cur.message
+        if (!msg.isNullOrBlank() && (
+                    msg.contains("ENOSPC", ignoreCase = true) ||
+                            msg.contains("no space", ignoreCase = true) ||
+                            msg.contains("not enough space", ignoreCase = true)
+                    )
+        ) {
+            return true
+        }
+        cur = cur.cause
+        depth++
+    }
+    return false
+}
+
+internal fun computeAlignedResumeStart(segmentStart: Long, currentByte: Long): Long? {
+    if (currentByte <= segmentStart) return null
+    val align = SegmentPlanner.LARGE_ALIGNMENT
+    val candidate = if (currentByte % align == 0L) {
+        currentByte - align
+    } else {
+        (currentByte / align) * align
+    }
+    return candidate.takeIf { it >= segmentStart && it < currentByte }
+}
+
 @Singleton
 class ActiveTransferRegistry @Inject constructor() {
-    private val callsByDownload = ConcurrentHashMap<Long, CopyOnWriteArrayList<Call>>()
+    private data class TrackedCall(
+        val call: Call,
+        val leaseToken: String?
+    )
+
+    private val callsByDownload = ConcurrentHashMap<Long, CopyOnWriteArrayList<TrackedCall>>()
+    private val activeLeaseByDownload = ConcurrentHashMap<Long, String>()
+
+    fun beginLease(downloadId: Long, leaseToken: String) {
+        activeLeaseByDownload[downloadId] = leaseToken
+    }
+
+    fun endLease(downloadId: Long, leaseToken: String) {
+        activeLeaseByDownload.remove(downloadId, leaseToken)
+    }
+
+    fun currentLease(downloadId: Long): String? = activeLeaseByDownload[downloadId]
 
     fun register(downloadId: Long, call: Call) {
         callsByDownload.compute(downloadId) { _, existing ->
-            (existing ?: CopyOnWriteArrayList()).apply { add(call) }
+            val leaseToken = activeLeaseByDownload[downloadId]
+            (existing ?: CopyOnWriteArrayList()).apply { add(TrackedCall(call, leaseToken)) }
         }
     }
 
     fun unregister(downloadId: Long, call: Call) {
         callsByDownload.computeIfPresent(downloadId) { _, list ->
-            list.remove(call)
+            for (entry in list) {
+                if (entry.call === call) {
+                    list.remove(entry)
+                }
+            }
             if (list.isEmpty()) null else list
         }
     }
 
+    fun cancelForLease(downloadId: Long, leaseToken: String) {
+        val toCancel = ArrayList<Call>()
+        callsByDownload.computeIfPresent(downloadId) { _, list ->
+            for (entry in list) {
+                if (entry.leaseToken == leaseToken) {
+                    toCancel.add(entry.call)
+                    list.remove(entry)
+                }
+            }
+            if (list.isEmpty()) null else list
+        }
+        toCancel.forEach { call -> runCatching { call.cancel() } }
+    }
+
     fun cancelAll(downloadId: Long) {
         val list = callsByDownload.remove(downloadId) ?: return
-        list.forEach { call -> runCatching { call.cancel() } }
+        list.forEach { entry -> runCatching { entry.call.cancel() } }
     }
 }
-/**
- * Unified 48-connection budget shared across Segmented, Single-connection, and HLS transfers.
- *
- * Anti-deadlock reservation: up to [reservedBaseSlots] (default 8, matching max concurrent downloads)
- * are protected as 1-per-transfer base slots. Any transfer's first connection may draw from the full
- * [totalConnections] pool, while extra connections (initial multi-segment slots or auto-ramp/HLS
- * parallel workers) may only draw from slots above the unallocated reservation floor.
- */
+
 @Singleton
 class ConnectionBudget internal constructor(
     val totalConnections: Int,
@@ -214,12 +280,20 @@ class ConnectionBudget internal constructor(
         }
     }
 }
+
 object SegmentPlanner {
 
     const val MIN_SEGMENT_BYTES = 512L * 1024
     const val MIN_SPLIT_CHUNK_BYTES = 256L * 1024
     const val MIN_SEGMENTABLE_TOTAL = 2L * 1024 * 1024
     const val ALIGNMENT = 64L * 1024
+    const val LARGE_FILE_ALIGNMENT_THRESHOLD = 32L * 1024 * 1024
+    const val LARGE_ALIGNMENT = 4L * 1024 * 1024
+    const val LARGE_MIN_SPLIT_CHUNK_BYTES = 4L * 1024 * 1024
+
+    fun alignmentFor(totalBytes: Long): Long =
+        if (totalBytes >= LARGE_FILE_ALIGNMENT_THRESHOLD) LARGE_ALIGNMENT else ALIGNMENT
+
     fun autoInitialConnections(totalBytes: Long, hostCap: Int): Int {
         if (totalBytes < MIN_SEGMENTABLE_TOTAL) return 1
         val sizeBased = when {
@@ -246,7 +320,13 @@ object SegmentPlanner {
 
     fun plan(totalBytes: Long, connections: Int): List<Range> {
         require(totalBytes > 0) { "total must be positive" }
-        val count = connections.coerceAtLeast(1)
+        val alignment = alignmentFor(totalBytes)
+        val maxAlignedCount = if (totalBytes >= LARGE_FILE_ALIGNMENT_THRESHOLD) {
+            (totalBytes / LARGE_ALIGNMENT).toInt().coerceAtLeast(1)
+        } else {
+            connections.coerceAtLeast(1)
+        }
+        val count = connections.coerceAtLeast(1).coerceAtMost(maxAlignedCount)
         if (count == 1) return listOf(Range(0, 0, totalBytes - 1))
 
         val nominal = totalBytes / count
@@ -254,7 +334,13 @@ object SegmentPlanner {
         var start = 0L
         for (i in 0 until count) {
             val isLast = i == count - 1
-            val rawEnd = if (isLast) totalBytes - 1 else align(start + nominal) - 1
+            val rawEnd = if (isLast) {
+                totalBytes - 1
+            } else {
+                val alignedNext = alignTo(start + nominal, alignment)
+                val nextStart = if (alignedNext <= start) start + alignment else alignedNext
+                nextStart - 1
+            }
             val end = rawEnd.coerceAtMost(totalBytes - 1)
             if (start > end) break
             ranges += Range(ranges.size, start, end)
@@ -280,15 +366,18 @@ object SegmentPlanner {
             )
         }
 
-    fun splitPoint(currentByte: Long, endByte: Long): Long? {
+    fun splitPoint(currentByte: Long, endByte: Long, totalBytes: Long = 0L): Long? {
+        val useLarge = totalBytes >= LARGE_FILE_ALIGNMENT_THRESHOLD
+        val alignment = if (useLarge) LARGE_ALIGNMENT else ALIGNMENT
+        val minChunk = if (useLarge) LARGE_MIN_SPLIT_CHUNK_BYTES else MIN_SPLIT_CHUNK_BYTES
         val remaining = endByte - currentByte + 1
-        if (remaining < MIN_SPLIT_CHUNK_BYTES * 2) return null
-        var candidate = align(currentByte + remaining / 2)
-        if (candidate < currentByte + MIN_SPLIT_CHUNK_BYTES) {
-            candidate += ALIGNMENT
+        if (remaining < minChunk * 2) return null
+        var candidate = alignTo(currentByte + remaining / 2, alignment)
+        if (candidate < currentByte + minChunk) {
+            candidate += alignment
         }
-        if (candidate < currentByte + MIN_SPLIT_CHUNK_BYTES) return null
-        if (candidate > endByte - MIN_SPLIT_CHUNK_BYTES + 1) return null
+        if (candidate < currentByte + minChunk) return null
+        if (candidate > endByte - minChunk + 1) return null
         return candidate
     }
 
@@ -303,13 +392,14 @@ object SegmentPlanner {
         return true
     }
 
-    private fun align(value: Long): Long = (value / ALIGNMENT) * ALIGNMENT
+    private fun alignTo(value: Long, alignment: Long): Long = (value / alignment) * alignment
 }
 
 class PositionedStagingFile(file: File, preallocateTo: Long?) : Closeable {
 
     private val raf = RandomAccessFile(file, "rw")
     private val channel: FileChannel = raf.channel
+
     init {
         if (preallocateTo != null) {
             val currentLen = raf.length()
@@ -326,11 +416,41 @@ class PositionedStagingFile(file: File, preallocateTo: Long?) : Closeable {
             }
         }
     }
+
     fun writeAt(position: Long, data: ByteArray, length: Int) {
-        val buffer = ByteBuffer.wrap(data, 0, length)
-        var pos = position
-        while (buffer.hasRemaining()) {
-            pos += channel.write(buffer, pos)
+        try {
+            val buffer = ByteBuffer.wrap(data, 0, length)
+            var pos = position
+            while (buffer.hasRemaining()) {
+                val written = channel.write(buffer, pos)
+                if (written <= 0) {
+                    throw IOException("Zero-byte write to staging file at $pos")
+                }
+                pos += written
+            }
+        } catch (e: StagingIoException) {
+            throw e
+        } catch (e: IOException) {
+            throw StagingIoException(isNoSpaceError(e), e)
+        }
+    }
+
+    fun readAt(position: Long, dest: ByteArray, length: Int): Int {
+        try {
+            val buffer = ByteBuffer.wrap(dest, 0, length)
+            var pos = position
+            var totalRead = 0
+            while (buffer.hasRemaining()) {
+                val n = channel.read(buffer, pos)
+                if (n <= 0) break
+                pos += n
+                totalRead += n
+            }
+            return totalRead
+        } catch (e: StagingIoException) {
+            throw e
+        } catch (e: IOException) {
+            throw StagingIoException(isNoSpaceError(e), e)
         }
     }
 
@@ -344,6 +464,7 @@ class PositionedStagingFile(file: File, preallocateTo: Long?) : Closeable {
         runCatching { raf.close() }
     }
 }
+
 class SegmentHandle(
     val rowId: Long,
     val index: Int,
@@ -371,6 +492,7 @@ class SegmentHandle(
 
     val remaining: Long get() = endByte - currentByte + 1
     val isComplete: Boolean get() = currentByte > endByte
+
     fun tryClaim(): Boolean = !isComplete && claimed.compareAndSet(false, true)
 
     fun releaseClaim() {
@@ -379,11 +501,22 @@ class SegmentHandle(
 
     fun advance(bytes: Int): Long = _currentByte.addAndGet(bytes.toLong())
 
+    fun peekDirtyCheckpoint(): Long? {
+        val current = _currentByte.get()
+        val prev = lastCheckpointedByte.get()
+        return if (current > prev) current else null
+    }
+
+    fun ackCheckpointed(byte: Long) {
+        lastCheckpointedByte.updateAndGet { prev -> maxOf(prev, byte) }
+    }
+
     fun consumeDirtyCheckpoint(): Long? {
         val current = _currentByte.get()
         val prev = lastCheckpointedByte.get()
-        if (current == prev) return null
-        return if (lastCheckpointedByte.compareAndSet(prev, current)) current else current
+        if (current <= prev) return null
+        lastCheckpointedByte.updateAndGet { maxOf(it, current) }
+        return current
     }
 
     fun markAttemptStarted(nowElapsedMs: Long) {
@@ -415,6 +548,7 @@ class SegmentHandle(
         }
     }
 }
+
 class ActiveCallWatch(
     val id: Long,
     val call: Call,
@@ -427,6 +561,7 @@ class ActiveCallWatch(
     private val speedWindowBytes = AtomicLong(0L)
     private val lastMeasuredBps = AtomicLong(-1L)
     private val belowThresholdSinceMs = AtomicLong(0L)
+
     @Volatile
     var timeoutMs: Long = STALL_CONNECT_TIMEOUT_MS
 
@@ -494,13 +629,13 @@ class ActiveCallWatch(
     }
 
     companion object {
-        const val STALL_CONNECT_TIMEOUT_MS = 8_000L
-        const val STALL_READ_TIMEOUT_MS = 7_000L
-        const val LOW_SPEED_WINDOW_MS = 7_000L
+        const val STALL_CONNECT_TIMEOUT_MS = 15_000L
+        const val STALL_READ_TIMEOUT_MS = 18_000L
+        const val LOW_SPEED_WINDOW_MS = 15_000L
 
-        const val VPN_CONNECT_TIMEOUT_MS = 12_000L
-        const val VPN_READ_TIMEOUT_MS = 12_000L
-        const val VPN_LOW_SPEED_WINDOW_MS = 10_000L
+        const val VPN_CONNECT_TIMEOUT_MS = 20_000L
+        const val VPN_READ_TIMEOUT_MS = 25_000L
+        const val VPN_LOW_SPEED_WINDOW_MS = 20_000L
 
         const val HARD_FLOOR_LOW_SPEED_BPS = 2L * 1024L
         const val RELATIVE_MIN_PEER_AVG_BPS = 32L * 1024L
@@ -531,9 +666,16 @@ class SegmentWorker(
         data object Completed : Outcome
         data object Stopped : Outcome
         data class Stalled(val madeProgress: Boolean) : Outcome
+        data class OverlapMismatch(val alignedRecoveryAttempted: Boolean) : Outcome
         data class Incompatible(val reason: String) : Outcome
         data class Failed(val error: AppError, val madeProgress: Boolean = false) : Outcome
     }
+
+    private sealed interface EchoCheck {
+        data class Valid(val echoStart: Long, val echoEnd: Long) : EchoCheck
+        data class Invalid(val reason: String) : EchoCheck
+    }
+
     suspend fun run(
         handle: SegmentHandle,
         file: PositionedStagingFile,
@@ -543,7 +685,8 @@ class SegmentWorker(
         onWatchStart: (ActiveCallWatch) -> Unit,
         onWatchEnd: (ActiveCallWatch) -> Unit,
         reusableBuffer: ByteArray = ByteArray(WRITE_BUFFER_BYTES),
-        forceFreshConnection: Boolean = false
+        forceFreshConnection: Boolean = false,
+        alignResumeToSlice: Boolean = false
     ): Outcome {
         val (rangeStart, rangeEnd) = handle.boundaryLock.withLock {
             handle.currentByte to handle.endByte
@@ -551,15 +694,41 @@ class SegmentWorker(
         if (rangeStart > rangeEnd) return Outcome.Completed
         if (!shouldContinue()) return Outcome.Stopped
 
+        val requestStart: Long
+        val alignedAttempted: Boolean
+        if (rangeStart <= handle.startByte) {
+            requestStart = rangeStart
+            alignedAttempted = false
+        } else if (alignResumeToSlice) {
+            val alignedStart = computeAlignedResumeStart(handle.startByte, rangeStart)
+                ?: return Outcome.Incompatible("range_overlap_mismatch")
+            requestStart = alignedStart
+            alignedAttempted = true
+        } else {
+            val availableBack = (rangeStart - handle.startByte).coerceAtLeast(0L)
+            val overlapLen = minOf(OVERLAP_VERIFY_BYTES.toLong(), availableBack)
+            requestStart = rangeStart - overlapLen
+            alignedAttempted = false
+        }
+        val verifySkipTotal = (rangeStart - requestStart).coerceAtLeast(0L)
+
         val request = Request.Builder()
             .url(config.url)
-            .header("Accept-Encoding", "identity")
-            .header("Range", "bytes=$rangeStart-$rangeEnd")
             .apply {
+                config.extraHeaders.forEach { (k, v) ->
+                    if (!k.equals("Range", ignoreCase = true) &&
+                        !k.equals("If-Range", ignoreCase = true) &&
+                        !k.equals("Accept-Encoding", ignoreCase = true) &&
+                        !k.equals("Connection", ignoreCase = true)
+                    ) {
+                        header(k, v)
+                    }
+                }
                 if (forceFreshConnection) header("Connection", "close")
                 config.ifRangeValidator?.let { header("If-Range", it) }
-                config.extraHeaders.forEach { (k, v) -> header(k, v) }
             }
+            .header("Accept-Encoding", "identity")
+            .header("Range", "bytes=$requestStart-$rangeEnd")
             .tag(AllowHttpTag::class.java, AllowHttpTag(config.allowInsecureHttp))
             .build()
 
@@ -614,7 +783,16 @@ class SegmentWorker(
                     else -> {
                         val echo = resp.header("Content-Range")
                             ?: return Outcome.Incompatible("206 without Content-Range")
-                        validateEcho(echo, rangeStart)?.let { return Outcome.Incompatible(it) }
+                        val checked = validateEcho(
+                            header = echo,
+                            expectedStart = requestStart,
+                            minAcceptableEnd = rangeStart,
+                            contentLength = resp.body?.contentLength() ?: -1L
+                        )
+                        val validEcho = when (checked) {
+                            is EchoCheck.Invalid -> return Outcome.Incompatible(checked.reason)
+                            is EchoCheck.Valid -> checked
+                        }
                         validateHeaders(resp)?.let { return Outcome.Incompatible(it) }
                         stream(
                             call = call,
@@ -626,13 +804,28 @@ class SegmentWorker(
                             rate = rate,
                             shouldContinue = shouldContinue,
                             onProgress = onProgress,
-                            buffer = reusableBuffer
+                            buffer = reusableBuffer,
+                            requestStart = requestStart,
+                            writeStart = rangeStart,
+                            verifySkipTotal = verifySkipTotal,
+                            expectedStreamLength = validEcho.echoEnd - validEcho.echoStart + 1,
+                            alignedRecoveryAttempted = alignedAttempted
                         )
                     }
                 }
             }
         } catch (e: CleartextPolicyException) {
             Outcome.Failed(AppError(ErrorClass.POLICY, "cleartext_blocked", e.message ?: "HTTP blocked"))
+        } catch (e: StagingIoException) {
+            RedactingLogger.e(TAG, "Segment ${handle.index} storage IO (noSpace=${e.isNoSpace})")
+            Outcome.Failed(
+                AppError(
+                    ErrorClass.STORAGE,
+                    if (e.isNoSpace) "no_space" else "storage_io",
+                    if (e.isNoSpace) "Not enough free space to write the download." else "Could not write downloaded data to storage."
+                ),
+                madeProgress = false
+            )
         } catch (e: IOException) {
             val completedNow = handle.boundaryLock.withLock { handle.isComplete }
             when {
@@ -655,24 +848,45 @@ class SegmentWorker(
         }
     }
 
-    private fun validateEcho(header: String, expectedStart: Long): String? {
+    private fun validateEcho(
+        header: String,
+        expectedStart: Long,
+        minAcceptableEnd: Long,
+        contentLength: Long
+    ): EchoCheck {
         val trimmed = header.trim()
         if (!trimmed.startsWith("bytes", ignoreCase = true)) {
-            return "unsupported Content-Range unit"
+            return EchoCheck.Invalid("unsupported Content-Range unit")
         }
         val spec = trimmed.substring(5).trim()
         val rangePart = spec.substringBefore('/')
         val totalPart = spec.substringAfter('/', "")
         val echoStart = rangePart.substringBefore('-').trim().toLongOrNull()
-            ?: return "unparseable Content-Range"
-        if (echoStart != expectedStart) return "Content-Range start $echoStart != requested $expectedStart"
+            ?: return EchoCheck.Invalid("unparseable Content-Range")
+        if (echoStart != expectedStart) {
+            return EchoCheck.Invalid("Content-Range start $echoStart != requested $expectedStart")
+        }
+        val echoEnd = rangePart.substringAfter('-', "").trim().toLongOrNull()
+            ?: return EchoCheck.Invalid("unparseable Content-Range end")
+        if (echoEnd < echoStart || echoEnd < minAcceptableEnd || echoEnd >= config.totalBytes) {
+            return EchoCheck.Invalid("invalid Content-Range end $echoEnd")
+        }
         val echoTotal = totalPart.trim().takeIf { it.isNotEmpty() && it != "*" }?.toLongOrNull()
         if (echoTotal != null && echoTotal != config.totalBytes) {
-            return "resource size changed: $echoTotal != ${config.totalBytes}"
+            return EchoCheck.Invalid("resource size changed: $echoTotal != ${config.totalBytes}")
         }
-        return null
+        val expectedBodyLen = echoEnd - echoStart + 1
+        if (contentLength >= 0L && contentLength != expectedBodyLen) {
+            return EchoCheck.Invalid("Content-Length $contentLength != Content-Range length $expectedBodyLen")
+        }
+        return EchoCheck.Valid(echoStart = echoStart, echoEnd = echoEnd)
     }
+
     private fun validateHeaders(response: Response): String? {
+        val contentEncoding = response.header("Content-Encoding")?.trim()
+        if (!contentEncoding.isNullOrEmpty() && !contentEncoding.equals("identity", ignoreCase = true)) {
+            return "Unexpected Content-Encoding on 206: $contentEncoding"
+        }
         val expectedETag = config.expectedETag?.trim()?.takeIf { it.isNotEmpty() }
         val respETag = response.header("ETag")?.trim()?.takeIf { it.isNotEmpty() }
         val bothStrongETags = expectedETag != null && respETag != null &&
@@ -681,8 +895,16 @@ class SegmentWorker(
         if (bothStrongETags && respETag != expectedETag) {
             return "Strong ETag changed mid-transfer"
         }
+        if (!bothStrongETags) {
+            val expectedLastMod = config.expectedLastModified?.trim()?.takeIf { it.isNotEmpty() }
+            val respLastMod = response.header("Last-Modified")?.trim()?.takeIf { it.isNotEmpty() }
+            if (expectedLastMod != null && respLastMod != null && respLastMod != expectedLastMod) {
+                return "Last-Modified changed mid-transfer"
+            }
+        }
         return null
     }
+
     private suspend fun stream(
         call: Call,
         response: Response,
@@ -693,7 +915,12 @@ class SegmentWorker(
         rate: suspend (Int) -> Unit,
         shouldContinue: () -> Boolean,
         onProgress: (Int) -> Unit,
-        buffer: ByteArray
+        buffer: ByteArray,
+        requestStart: Long,
+        writeStart: Long,
+        verifySkipTotal: Long,
+        expectedStreamLength: Long,
+        alignedRecoveryAttempted: Boolean
     ): Outcome {
         val body = response.body ?: return Outcome.Failed(
             AppError(ErrorClass.TRANSIENT, "empty_body", "The server sent no data.")
@@ -705,21 +932,30 @@ class SegmentWorker(
         }
         val stallReadTimeoutMs = baseReadTimeoutMs + (handle.index % 3) * 500L
         watch.beginStreaming()
-        var pendingWriteStart = handle.currentByte
+        var pendingWriteStart = writeStart
         var buffered = 0
+        var streamBytesReceived = 0L
+        var hitEof = false
         var windowStartMs = SystemClock.elapsedRealtime()
         var lastFlushMs = windowStartMs
         var windowBytes = 0L
 
-        fun flushPending(now: Long): Boolean {
+        suspend fun flushPending(now: Long): Boolean {
             if (buffered <= 0) return false
-            val maxAllowed = (handle.endByte - pendingWriteStart + 1).coerceAtLeast(0L)
-            val toWrite = minOf(buffered.toLong(), maxAllowed).toInt()
-            val clipped = toWrite < buffered
+            val count = buffered
+            buffered = 0
+            lastFlushMs = now
+            val (toWrite, clipped) = handle.boundaryLock.withLock {
+                val maxAllowed = (handle.endByte - pendingWriteStart + 1).coerceAtLeast(0L)
+                val writable = minOf(count.toLong(), maxAllowed).toInt()
+                if (writable > 0) {
+                    file.writeAt(pendingWriteStart, buffer, writable)
+                    handle.advance(writable)
+                    pendingWriteStart += writable
+                }
+                writable to (writable < count)
+            }
             if (toWrite > 0) {
-                file.writeAt(pendingWriteStart, buffer, toWrite)
-                handle.advance(toWrite)
-                pendingWriteStart += toWrite
                 madeProgressFlag.set(true)
                 windowBytes += toWrite
                 val elapsed = now - windowStartMs
@@ -731,23 +967,81 @@ class SegmentWorker(
                 }
                 onProgress(toWrite)
             }
-            buffered = 0
-            lastFlushMs = now
             return clipped
         }
 
         body.byteStream().use { input ->
+            if (verifySkipTotal > 0L) {
+                val verifyDiskBuf = ByteArray(OVERLAP_VERIFY_CHUNK_BYTES)
+                var verifiedOffset = 0L
+                while (verifiedOffset < verifySkipTotal) {
+                    coroutineContext.ensureActive()
+                    if (!shouldContinue()) return Outcome.Stopped
+                    val want = minOf(buffer.size.toLong(), verifySkipTotal - verifiedOffset).toInt()
+                    watch.beginNetworkWait(stallReadTimeoutMs)
+                    val read = try {
+                        input.read(buffer, 0, want)
+                    } finally {
+                        watch.endNetworkWait()
+                    }
+                    if (read == -1) {
+                        return Outcome.Failed(
+                            AppError(
+                                ErrorClass.TRANSIENT,
+                                "segment_short",
+                                "The server closed the connection during overlap verification."
+                            ),
+                            madeProgress = false
+                        )
+                    }
+                    if (!shouldContinue()) return Outcome.Stopped
+                    if (watch.stalled.get()) return Outcome.Stalled(madeProgressFlag.get())
+                    watch.recordStreamBytes(read)
+                    rate(read)
+                    if (!shouldContinue()) return Outcome.Stopped
+
+                    var checkedInRead = 0
+                    while (checkedInRead < read) {
+                        val chunkLen = minOf(verifyDiskBuf.size, read - checkedInRead)
+                        val diskPos = requestStart + verifiedOffset + checkedInRead
+                        val diskRead = file.readAt(diskPos, verifyDiskBuf, chunkLen)
+                        if (diskRead != chunkLen) {
+                            runCatching { call.cancel() }
+                            return Outcome.Failed(
+                                AppError(
+                                    ErrorClass.STORAGE,
+                                    "staging_overlap_unreadable",
+                                    "Could not read local staging file for overlap verification."
+                                ),
+                                madeProgress = false
+                            )
+                        }
+                        for (i in 0 until chunkLen) {
+                            if (buffer[checkedInRead + i] != verifyDiskBuf[i]) {
+                                runCatching { call.cancel() }
+                                return Outcome.OverlapMismatch(alignedRecoveryAttempted)
+                            }
+                        }
+                        checkedInRead += chunkLen
+                    }
+                    verifiedOffset += read
+                    streamBytesReceived += read
+                }
+            }
+
             while (true) {
                 coroutineContext.ensureActive()
                 if (!shouldContinue()) {
-                    if (buffered > 0) flushPending(SystemClock.elapsedRealtime())
+                    if (buffered > 0) withContext(NonCancellable) { flushPending(SystemClock.elapsedRealtime()) }
                     return Outcome.Stopped
                 }
 
                 val roomAfterBuffered = handle.endByte - (pendingWriteStart + buffered) + 1
                 if (roomAfterBuffered <= 0L) {
                     flushPending(SystemClock.elapsedRealtime())
-                    runCatching { call.cancel() }
+                    if (expectedStreamLength <= 0L || streamBytesReceived != expectedStreamLength) {
+                        runCatching { call.cancel() }
+                    }
                     break
                 }
 
@@ -756,7 +1050,9 @@ class SegmentWorker(
                 if (allowed <= 0) {
                     val clipped = flushPending(SystemClock.elapsedRealtime())
                     if (clipped) {
-                        runCatching { call.cancel() }
+                        if (expectedStreamLength <= 0L || streamBytesReceived != expectedStreamLength) {
+                            runCatching { call.cancel() }
+                        }
                         break
                     }
                     continue
@@ -767,7 +1063,13 @@ class SegmentWorker(
                     input.read(buffer, buffered, allowed)
                 } catch (io: IOException) {
                     if (buffered > 0) {
-                        runCatching { flushPending(SystemClock.elapsedRealtime()) }
+                        try {
+                            withContext(NonCancellable) { flushPending(SystemClock.elapsedRealtime()) }
+                        } catch (storageErr: StagingIoException) {
+                            throw storageErr
+                        } catch (_: Throwable) {
+                            // Preserve original network IOException
+                        }
                     }
                     throw io
                 } finally {
@@ -775,42 +1077,55 @@ class SegmentWorker(
                 }
 
                 if (read == -1) {
+                    hitEof = true
                     if (buffered > 0) flushPending(SystemClock.elapsedRealtime())
                     break
                 }
                 if (!shouldContinue()) {
-                    if (buffered > 0) flushPending(SystemClock.elapsedRealtime())
+                    if (buffered > 0) withContext(NonCancellable) { flushPending(SystemClock.elapsedRealtime()) }
                     return Outcome.Stopped
                 }
                 if (watch.stalled.get()) {
-                    if (buffered > 0) flushPending(SystemClock.elapsedRealtime())
+                    if (buffered > 0) withContext(NonCancellable) { flushPending(SystemClock.elapsedRealtime()) }
                     return Outcome.Stalled(madeProgressFlag.get())
                 }
                 watch.recordStreamBytes(read)
                 rate(read)
                 if (!shouldContinue()) {
-                    if (buffered > 0) flushPending(SystemClock.elapsedRealtime())
+                    if (buffered > 0) withContext(NonCancellable) { flushPending(SystemClock.elapsedRealtime()) }
                     return Outcome.Stopped
                 }
 
                 buffered += read
+                streamBytesReceived += read
                 val now = SystemClock.elapsedRealtime()
                 val reachedEnd = (pendingWriteStart + buffered) > handle.endByte
                 if (buffered >= buffer.size || reachedEnd || (now - lastFlushMs) >= FLUSH_INTERVAL_MS) {
                     val clipped = flushPending(now)
                     if (clipped || reachedEnd) {
-                        runCatching { call.cancel() }
+                        if (expectedStreamLength <= 0L || streamBytesReceived != expectedStreamLength) {
+                            runCatching { call.cancel() }
+                        }
                         break
                     }
                 }
             }
         }
 
-        val completed = handle.isComplete
+        val completed = handle.boundaryLock.withLock { handle.isComplete }
+        val streamShort = hitEof && expectedStreamLength > 0L && streamBytesReceived < expectedStreamLength
         return when {
             !shouldContinue() -> Outcome.Stopped
             completed -> Outcome.Completed
             watch.stalled.get() -> Outcome.Stalled(madeProgressFlag.get())
+            streamShort -> Outcome.Failed(
+                AppError(
+                    ErrorClass.TRANSIENT,
+                    "segment_short",
+                    "The server closed the connection before the range finished."
+                ),
+                madeProgress = madeProgressFlag.get()
+            )
             else -> Outcome.Failed(
                 AppError(
                     ErrorClass.TRANSIENT,
@@ -823,13 +1138,17 @@ class SegmentWorker(
     }
 
     private fun httpError(code: Int): AppError = CapabilityProber.mapHttpFailure(code)
+
     companion object {
         const val WRITE_BUFFER_BYTES = 512 * 1024
+        private const val OVERLAP_VERIFY_BYTES = 4096
+        private const val OVERLAP_VERIFY_CHUNK_BYTES = 64 * 1024
         private const val FLUSH_INTERVAL_MS = 1_000L
         private const val TAG = "SegmentWorker"
         private val watchIdSeq = AtomicLong(0L)
     }
 }
+
 class SegmentedTransfer @Inject constructor(
     @SegmentedHttpClient private val client: OkHttpClient,
     private val activeCalls: ActiveTransferRegistry,
@@ -843,6 +1162,7 @@ class SegmentedTransfer @Inject constructor(
         val downloadId: Long,
         val url: String,
         val host: String = "",
+        val originHost: String = host,
         val allowInsecureHttp: Boolean,
         val ifRangeValidator: String?,
         val expectedETag: String?,
@@ -853,12 +1173,14 @@ class SegmentedTransfer @Inject constructor(
         val maxConnections: Int = desiredConnections,
         val isVpnActive: Boolean = false
     )
+
     sealed interface Outcome {
         data object Completed : Outcome
         data object Stopped : Outcome
         data class Incompatible(val reason: String) : Outcome
         data class Failed(val error: AppError) : Outcome
     }
+
     suspend fun run(
         config: Config,
         stagingFile: File,
@@ -896,17 +1218,45 @@ class SegmentedTransfer @Inject constructor(
             extraHeaders = config.extraHeaders,
             isVpnActive = config.isVpnActive
         )
+        val runLeaseToken = activeCalls.currentLease(config.downloadId)
+        val activeWatches = ConcurrentHashMap<Long, ActiveCallWatch>()
+        fun cancelOwnCalls() {
+            activeWatches.values.forEach { watch -> runCatching { watch.call.cancel() } }
+            if (runLeaseToken != null) {
+                activeCalls.cancelForLease(config.downloadId, runLeaseToken)
+            } else {
+                activeCalls.cancelAll(config.downloadId)
+            }
+        }
+
         val terminalRef = AtomicReference<Outcome?>(null)
         fun recordTerminal(value: Outcome) {
             if (terminalRef.compareAndSet(null, value)) {
-                activeCalls.cancelAll(config.downloadId)
+                cancelOwnCalls()
+            }
+        }
+
+        fun evictHosts() {
+            if (config.host.isNotBlank()) CachingDns.evict(config.host)
+            if (config.originHost.isNotBlank() && !config.originHost.equals(config.host, ignoreCase = true)) {
+                CachingDns.evict(config.originHost)
+            }
+        }
+
+        fun tryRelinquishSlot(targetMax: Int): Boolean {
+            val floor = targetMax.coerceAtLeast(1)
+            while (true) {
+                val cur = held.get()
+                if (cur <= floor) return false
+                if (held.compareAndSet(cur, cur - 1)) return true
             }
         }
 
         val workerIdSeq = AtomicLong(0L)
         val activeJobs = ConcurrentHashMap<Long, Job>()
-        val activeWatches = ConcurrentHashMap<Long, ActiveCallWatch>()
         val splitMutex = Mutex()
+        val shuttingDown = AtomicBoolean(false)
+        val preferAlignedResume = AtomicBoolean(false)
         val dynamicMaxConnections = AtomicInteger(config.desiredConnections)
         val maxSegments = (config.maxConnections * 8).coerceIn(16, MAX_TOTAL_SEGMENTS)
         val bytesReported = AtomicLong(0L)
@@ -917,45 +1267,53 @@ class SegmentedTransfer @Inject constructor(
         fun claimNextPending(): SegmentHandle? =
             handles.firstOrNull { !it.isComplete && it.tryClaim() }
 
-        suspend fun stealOrClaimWork(): SegmentHandle? = splitMutex.withLock {
-            claimNextPending()?.let { return@withLock it }
-            if (handles.size >= maxSegments) return@withLock null
+        suspend fun stealOrClaimWorkLocked(): SegmentHandle? {
+            if (shuttingDown.get()) return null
+            claimNextPending()?.let { return it }
+            if (handles.size >= maxSegments) return null
             val now = SystemClock.elapsedRealtime()
             val candidates = handles
                 .filter { !it.isComplete && it.remaining >= SegmentPlanner.MIN_SPLIT_CHUNK_BYTES * 2 }
                 .sortedByDescending { it.estimatedRemainingMs(now) }
             for (donor in candidates) {
-                val stolen = trySplit(config.downloadId, donor)
+                val stolen = trySplit(config.downloadId, donor, config.totalBytes)
                 if (stolen != null && stolen.tryClaim()) {
                     handles += stolen
-                    return@withLock stolen
+                    return stolen
                 }
             }
-            null
+            return null
         }
 
         fun launchWorker(initialHandle: SegmentHandle, stagingHandle: PositionedStagingFile) {
             val workerId = workerIdSeq.incrementAndGet()
             val job = scope.launch(start = CoroutineStart.LAZY) {
                 val workerBuffer = ByteArray(SegmentWorker.WRITE_BUFFER_BYTES)
+                var heldDecremented = false
+                var budgetReleased = false
                 try {
                     var currentHandle: SegmentHandle? = initialHandle
-                    while (isActive && currentHandle != null && terminalRef.get() == null) {
+                    while (isActive && currentHandle != null && terminalRef.get() == null && !shuttingDown.get()) {
                         val handle = currentHandle
                         var attempt = 0
                         var consecutiveStalls = 0
+                        var alignNextResume = false
                         var completedSegment = false
 
-                        while (isActive && !handle.isComplete && terminalRef.get() == null) {
+                        while (isActive && !handle.isComplete && terminalRef.get() == null && !shuttingDown.get()) {
                             if (!shouldContinue()) {
                                 recordTerminal(Outcome.Stopped)
                                 return@launch
                             }
+                            val useAligned = alignNextResume || (
+                                    preferAlignedResume.get() &&
+                                            computeAlignedResumeStart(handle.startByte, handle.currentByte) != null
+                                    )
                             val outcome = SegmentWorker(effectiveClient, activeCalls, workerConfig).run(
                                 handle = handle,
                                 file = stagingHandle,
                                 rate = rate,
-                                shouldContinue = { shouldContinue() && terminalRef.get() == null },
+                                shouldContinue = { shouldContinue() && terminalRef.get() == null && !shuttingDown.get() },
                                 onProgress = { delta ->
                                     bytesReported.addAndGet(delta.toLong())
                                     aggregator.reportDelta(config.downloadId, delta.toLong())
@@ -963,23 +1321,56 @@ class SegmentedTransfer @Inject constructor(
                                 onWatchStart = { watch -> activeWatches[watch.id] = watch },
                                 onWatchEnd = { watch -> activeWatches.remove(watch.id) },
                                 reusableBuffer = workerBuffer,
-                                forceFreshConnection = attempt > 0 || consecutiveStalls > 0
+                                forceFreshConnection = attempt > 0 || consecutiveStalls > 0 || useAligned,
+                                alignResumeToSlice = useAligned
                             )
                             when (outcome) {
                                 SegmentWorker.Outcome.Completed -> {
+                                    if (useAligned && alignNextResume) {
+                                        preferAlignedResume.set(true)
+                                    }
+                                    alignNextResume = false
                                     withContext(NonCancellable) {
-                                        segmentDao.updateProgress(handle.rowId, handle.currentByte)
-                                        segmentDao.updateStatus(handle.rowId, SegmentStatus.DONE)
+                                        segmentDao.markDone(handle.rowId, handle.currentByte)
                                     }
                                     completedSegment = true
                                     break
                                 }
                                 SegmentWorker.Outcome.Stopped -> {
+                                    alignNextResume = false
                                     withContext(NonCancellable) {
                                         segmentDao.updateProgress(handle.rowId, handle.currentByte)
                                     }
                                     recordTerminal(Outcome.Stopped)
                                     return@launch
+                                }
+                                is SegmentWorker.Outcome.OverlapMismatch -> {
+                                    withContext(NonCancellable) {
+                                        segmentDao.updateProgress(handle.rowId, handle.currentByte)
+                                    }
+                                    if (!shouldContinue()) {
+                                        recordTerminal(Outcome.Stopped)
+                                        return@launch
+                                    }
+                                    val current = handle.currentByte
+                                    val alignedStart = computeAlignedResumeStart(handle.startByte, current)
+                                    val canTryAligned = !outcome.alignedRecoveryAttempted && alignedStart != null
+                                    if (canTryAligned) {
+                                        RedactingLogger.w(
+                                            TAG,
+                                            "Overlap mismatch on segment ${handle.index} at $current; retrying from 4MB boundary $alignedStart"
+                                        )
+                                        alignNextResume = true
+                                        evictHosts()
+                                        delay(250L)
+                                    } else {
+                                        RedactingLogger.e(
+                                            TAG,
+                                            "Range overlap mismatch on segment ${handle.index} at $current; abandoning segmentation"
+                                        )
+                                        recordTerminal(Outcome.Incompatible("range_overlap_mismatch"))
+                                        return@launch
+                                    }
                                 }
                                 is SegmentWorker.Outcome.Stalled -> {
                                     withContext(NonCancellable) {
@@ -990,8 +1381,12 @@ class SegmentedTransfer @Inject constructor(
                                         return@launch
                                     }
                                     if (outcome.madeProgress) {
+                                        if (useAligned && alignNextResume) {
+                                            preferAlignedResume.set(true)
+                                        }
                                         consecutiveStalls = 0
                                         attempt = 0
+                                        alignNextResume = false
                                     } else {
                                         consecutiveStalls++
                                     }
@@ -1007,7 +1402,7 @@ class SegmentedTransfer @Inject constructor(
                                         )
                                         return@launch
                                     }
-                                    if (config.host.isNotBlank()) CachingDns.evict(config.host)
+                                    evictHosts()
                                     RedactingLogger.w(
                                         TAG,
                                         "Replacing stalled socket for segment ${handle.index} (stall #$consecutiveStalls)"
@@ -1031,14 +1426,26 @@ class SegmentedTransfer @Inject constructor(
                                         hostThrottled.set(true)
                                         val reducedCap = hostProfiles.recordThrottle(config.host, held.get())
                                         dynamicMaxConnections.updateAndGet { cur -> minOf(cur, reducedCap) }
-                                        if (held.get() > reducedCap && held.get() > 1) {
-                                            handle.releaseClaim()
+                                        val relinquished = splitMutex.withLock {
+                                            if (tryRelinquishSlot(reducedCap)) {
+                                                handle.releaseClaim()
+                                                true
+                                            } else {
+                                                false
+                                            }
+                                        }
+                                        if (relinquished) {
+                                            heldDecremented = true
                                             return@launch
                                         }
                                     }
                                     if (outcome.madeProgress) {
+                                        if (useAligned && alignNextResume) {
+                                            preferAlignedResume.set(true)
+                                        }
                                         attempt = 0
                                         consecutiveStalls = 0
+                                        alignNextResume = false
                                     } else {
                                         attempt++
                                     }
@@ -1046,7 +1453,7 @@ class SegmentedTransfer @Inject constructor(
                                         recordTerminal(Outcome.Failed(outcome.error))
                                         return@launch
                                     }
-                                    if (config.host.isNotBlank()) CachingDns.evict(config.host)
+                                    evictHosts()
                                     val backoffMs = (750L * attempt * attempt).coerceAtMost(8_000L) + (0..400).random()
                                     delay(backoffMs)
                                 }
@@ -1055,22 +1462,36 @@ class SegmentedTransfer @Inject constructor(
 
                         if (!completedSegment && handle.isComplete) {
                             withContext(NonCancellable) {
-                                segmentDao.updateProgress(handle.rowId, handle.currentByte)
-                                segmentDao.updateStatus(handle.rowId, SegmentStatus.DONE)
+                                segmentDao.markDone(handle.rowId, handle.currentByte)
                             }
                         }
 
-                        if (terminalRef.get() != null || !shouldContinue()) break
-                        if (held.get() > dynamicMaxConnections.get()) break
-                        currentHandle = stealOrClaimWork()
+                        if (terminalRef.get() != null || !shouldContinue() || shuttingDown.get()) break
+                        if (tryRelinquishSlot(dynamicMaxConnections.get())) {
+                            heldDecremented = true
+                            break
+                        }
+                        currentHandle = splitMutex.withLock {
+                            val stolen = stealOrClaimWorkLocked()
+                            if (stolen == null && held.getAndUpdate { if (it > 0) it - 1 else 0 } > 0) {
+                                heldDecremented = true
+                            }
+                            stolen
+                        }
                     }
                 } finally {
-                    activeJobs.remove(workerId)
                     withContext(NonCancellable) {
-                        if (held.getAndUpdate { if (it > 0) it - 1 else 0 } > 0) {
+                        val shouldRelease = if (heldDecremented) {
+                            true
+                        } else {
+                            held.getAndUpdate { if (it > 0) it - 1 else 0 } > 0
+                        }
+                        if (shouldRelease && !budgetReleased) {
+                            budgetReleased = true
                             budget.release(config.downloadId, 1)
                         }
                     }
+                    activeJobs.remove(workerId)
                 }
             }
             activeJobs[workerId] = job
@@ -1078,25 +1499,40 @@ class SegmentedTransfer @Inject constructor(
             job.start()
         }
 
+        var stopWatcher: Job? = null
+        var stallWatchdog: Job? = null
+        var splitter: Job? = null
+
         try {
-            val openedFile = PositionedStagingFile(stagingFile, preallocateTo = config.totalBytes)
+            val openedFile = try {
+                PositionedStagingFile(stagingFile, preallocateTo = config.totalBytes)
+            } catch (e: IOException) {
+                val noSpace = isNoSpaceError(e)
+                return@coroutineScope Outcome.Failed(
+                    AppError(
+                        ErrorClass.STORAGE,
+                        if (noSpace) "no_space" else "storage_io",
+                        if (noSpace) "Not enough free space to open the download." else "Could not open staging file."
+                    )
+                )
+            }
             file = openedFile
 
-            val stopWatcher = scope.launch {
+            stopWatcher = scope.launch {
                 while (isActive) {
                     if (!shouldContinue()) {
-                        activeCalls.cancelAll(config.downloadId)
+                        cancelOwnCalls()
                         supervisor.cancelChildren()
                         break
                     }
                     if (terminalRef.get() != null) {
-                        activeCalls.cancelAll(config.downloadId)
+                        cancelOwnCalls()
                         break
                     }
                     delay(100L)
                 }
             }
-            val stallWatchdog = scope.launch {
+            stallWatchdog = scope.launch {
                 val lowSpeedWindowMs = if (config.isVpnActive) {
                     ActiveCallWatch.VPN_LOW_SPEED_WINDOW_MS
                 } else {
@@ -1153,10 +1589,12 @@ class SegmentedTransfer @Inject constructor(
             }
 
             var launchedInitial = 0
-            repeat(granted) {
-                val next = claimNextPending() ?: return@repeat
-                launchedInitial++
-                launchWorker(next, openedFile)
+            splitMutex.withLock {
+                repeat(granted) {
+                    val next = claimNextPending() ?: return@repeat
+                    launchedInitial++
+                    launchWorker(next, openedFile)
+                }
             }
             val unusedInitial = granted - launchedInitial
             if (unusedInitial > 0) {
@@ -1164,12 +1602,12 @@ class SegmentedTransfer @Inject constructor(
                 budget.release(config.downloadId, unusedInitial)
             }
 
-            val splitter = scope.launch {
+            splitter = scope.launch {
                 var lastSampleAt = SystemClock.elapsedRealtime()
                 var lastSampleBytes = bytesReported.get()
                 var previousThroughput = 0L
                 var rampedLastTick = false
-                while (isActive && terminalRef.get() == null && shouldContinue()) {
+                while (isActive && terminalRef.get() == null && shouldContinue() && !shuttingDown.get()) {
                     delay(AUTO_RAMP_SAMPLE_MS)
                     val now = SystemClock.elapsedRealtime()
                     val currentBytes = bytesReported.get()
@@ -1184,16 +1622,21 @@ class SegmentedTransfer @Inject constructor(
                     lastSampleBytes = currentBytes
                     rampedLastTick = false
 
-                    if (throughputDroppedAfterRamp) {
-                        val steppedBack = (held.get() - 1).coerceAtLeast(2)
-                        dynamicMaxConnections.set(steppedBack)
+                    if (hostThrottled.get()) {
                         previousThroughput = throughput
                         continue
                     }
-                    if (hostThrottled.get() || held.get() >= config.maxConnections) continue
+                    if (throughputDroppedAfterRamp) {
+                        val steppedBack = (held.get() - 1).coerceAtLeast(2)
+                        dynamicMaxConnections.updateAndGet { cur -> minOf(cur, steppedBack) }
+                        previousThroughput = throughput
+                        continue
+                    }
+                    if (held.get() >= config.maxConnections) continue
                     if (throughput <= 0L) continue
                     if (!throughputImproved && hadThroughputBaseline) {
-                        dynamicMaxConnections.set(held.get().coerceAtLeast(1))
+                        val cap = held.get().coerceAtLeast(1)
+                        dynamicMaxConnections.updateAndGet { cur -> minOf(cur, cap) }
                         previousThroughput = throughput
                         continue
                     }
@@ -1201,21 +1644,28 @@ class SegmentedTransfer @Inject constructor(
                     if (held.get() >= dynamicMaxConnections.get() &&
                         dynamicMaxConnections.get() < config.maxConnections
                     ) {
-                        dynamicMaxConnections.incrementAndGet()
+                        dynamicMaxConnections.updateAndGet { cur ->
+                            if (hostThrottled.get() || cur >= config.maxConnections) cur else cur + 1
+                        }
                     }
-                    if (held.get() >= dynamicMaxConnections.get() ||
+                    if (hostThrottled.get() ||
+                        held.get() >= dynamicMaxConnections.get() ||
                         !budget.tryAcquireExtra(config.downloadId, config.maxConnections)
                     ) continue
 
                     var handedOff = false
                     try {
-                        val work = stealOrClaimWork()
-                        if (work != null) {
-                            val nowHeld = held.incrementAndGet()
-                            peakConnections.updateAndGet { maxOf(it, nowHeld) }
-                            handedOff = true
-                            rampedLastTick = true
-                            launchWorker(work, openedFile)
+                        splitMutex.withLock {
+                            if (!shuttingDown.get() && terminalRef.get() == null && shouldContinue()) {
+                                val work = stealOrClaimWorkLocked()
+                                if (work != null) {
+                                    val nowHeld = held.incrementAndGet()
+                                    peakConnections.updateAndGet { maxOf(it, nowHeld) }
+                                    handedOff = true
+                                    rampedLastTick = true
+                                    launchWorker(work, openedFile)
+                                }
+                            }
                         }
                     } finally {
                         if (!handedOff) {
@@ -1224,22 +1674,44 @@ class SegmentedTransfer @Inject constructor(
                     }
                 }
             }
+
             while (true) {
-                val running = activeJobs.values.toList()
+                val running = splitMutex.withLock {
+                    val snapshot = activeJobs.values.toList()
+                    if (snapshot.isEmpty()) {
+                        shuttingDown.set(true)
+                    }
+                    snapshot
+                }
                 if (running.isEmpty()) break
                 running.joinAll()
             }
             stopWatcher.cancel()
             stallWatchdog.cancel()
             splitter.cancel()
+            withContext(NonCancellable) {
+                runCatching { splitter.join() }
+                runCatching { stallWatchdog.join() }
+                runCatching { stopWatcher.join() }
+            }
         } finally {
+            shuttingDown.set(true)
+            cancelOwnCalls()
             activeWatches.clear()
-            activeCalls.cancelAll(config.downloadId)
             supervisor.cancel()
             withContext(NonCancellable) {
-
+                withTimeoutOrNull(WORKER_DRAIN_TIMEOUT_MS) {
+                    runCatching { splitter?.join() }
+                    runCatching { stallWatchdog?.join() }
+                    runCatching { stopWatcher?.join() }
+                    while (true) {
+                        val remainingWorkers = activeJobs.values.toList()
+                        if (remainingWorkers.isEmpty()) break
+                        remainingWorkers.joinAll()
+                    }
+                }
                 handles.forEach { runCatching { segmentDao.updateProgress(it.rowId, it.currentByte) } }
-                aggregator.unregisterSegments(config.downloadId)
+                aggregator.flushAndUnregisterSegments(config.downloadId)
                 runCatching { file?.close() }
                 held.set(0)
                 budget.releaseAll(config.downloadId)
@@ -1250,10 +1722,20 @@ class SegmentedTransfer @Inject constructor(
         terminalRef.get()?.let { return@coroutineScope it }
 
         val persisted = segmentDao.getForDownload(config.downloadId)
-        val allDone = persisted.all { it.status == SegmentStatus.DONE || it.currentByte > it.endByte }
+        val allDone = persisted.isNotEmpty() &&
+                persisted.all { it.status == SegmentStatus.DONE && it.currentByte == it.endByte + 1 }
         val covers = SegmentPlanner.isContiguousCover(persisted, config.totalBytes)
         return@coroutineScope when {
-            !allDone -> Outcome.Stopped
+            !allDone -> {
+                RedactingLogger.w(TAG, "Incomplete segments after worker drain for ${config.downloadId}")
+                Outcome.Failed(
+                    AppError(
+                        ErrorClass.TRANSIENT,
+                        "segments_incomplete",
+                        "Download segments did not finish completely."
+                    )
+                )
+            }
             !covers -> {
                 RedactingLogger.e(TAG, "Segment coverage check failed for ${config.downloadId}")
                 Outcome.Failed(
@@ -1271,11 +1753,13 @@ class SegmentedTransfer @Inject constructor(
         }
     }
 
-    private suspend fun trySplit(downloadId: Long, donor: SegmentHandle): SegmentHandle? {
+    private suspend fun trySplit(downloadId: Long, donor: SegmentHandle, totalBytes: Long): SegmentHandle? {
         return donor.boundaryLock.withLock {
             val originalEnd = donor.endByte
-            val splitAt = SegmentPlanner.splitPoint(donor.currentByte, originalEnd) ?: return@withLock null
+            val current = donor.currentByte
+            val splitAt = SegmentPlanner.splitPoint(current, originalEnd, totalBytes) ?: return@withLock null
 
+            segmentDao.updateProgress(donor.rowId, current)
             val splitResult = segmentDao.splitSegmentAtomic(
                 downloadId = downloadId,
                 donorRowId = donor.rowId,
@@ -1291,6 +1775,7 @@ class SegmentedTransfer @Inject constructor(
             SegmentHandle(splitResult.newRowId, splitResult.index, splitAt, originalEnd, splitAt)
         }
     }
+
     private companion object {
         const val TAG = "SegmentedTransfer"
         const val MAX_SEGMENT_ATTEMPTS = 8
@@ -1299,5 +1784,6 @@ class SegmentedTransfer @Inject constructor(
         const val WATCHDOG_TICK_MS = 1_000L
         const val MAX_STALL_CANCELS_PER_TICK = 3
         const val AUTO_RAMP_SAMPLE_MS = 1_500L
+        const val WORKER_DRAIN_TIMEOUT_MS = 2_000L
     }
 }

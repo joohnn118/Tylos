@@ -4470,5 +4470,3 @@ private fun SiteProfileSwitchRow(label: String, checked: Boolean, onChecked: (Bo
         Switch(checked = checked, onCheckedChange = onChecked)
     }
 }
-
-

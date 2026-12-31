@@ -1,6 +1,8 @@
 package com.udm.download
 
 import android.os.SystemClock
+import android.system.ErrnoException
+import android.system.OsConstants
 import com.udm.common.AppError
 import com.udm.common.ErrorClass
 import com.udm.common.FileCategory
@@ -10,6 +12,7 @@ import com.udm.network.CapabilityProber
 import com.udm.network.CleartextPolicyException
 import com.udm.storage.FileNameSanitizer
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
@@ -20,18 +23,22 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import okhttp3.Call
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.ByteArrayOutputStream
+import java.io.EOFException
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.RandomAccessFile
 import java.security.GeneralSecurityException
+import java.util.Collections
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import javax.crypto.Cipher
@@ -175,12 +182,14 @@ object HlsPlaylistParser {
                     hasEndList = true
                 }
                 line.startsWith("#EXT-X-MAP:") -> {
-                    val attrs = parseAttributes(line.substringAfter(':'))
-                    attrs["URI"]?.let { uri -> initMapUrl = resolveUrl(baseUrl, uri) }
-                    attrs["BYTERANGE"]?.let { br ->
-                        val (len, start) = parseByteRange(br, 0L)
-                        initMapLen = len
-                        initMapStart = start
+                    if (initMapUrl == null) {
+                        val attrs = parseAttributes(line.substringAfter(':'))
+                        attrs["URI"]?.let { uri -> initMapUrl = resolveUrl(baseUrl, uri) }
+                        attrs["BYTERANGE"]?.let { br ->
+                            val (len, start) = parseByteRange(br, 0L)
+                            initMapLen = len
+                            initMapStart = start
+                        }
                     }
                 }
                 line.startsWith("#EXT-X-KEY:") -> {
@@ -248,12 +257,13 @@ object HlsPlaylistParser {
 
     private fun parseByteRange(spec: String, defaultOffset: Long): Pair<Long?, Long?> {
         val clean = spec.trim().trim('"')
-        val len = clean.substringBefore('@').toLongOrNull() ?: return null to null
+        val len = clean.substringBefore('@').toLongOrNull()?.takeIf { it > 0L } ?: return null to null
         val start = if (clean.contains('@')) {
-            clean.substringAfter('@').toLongOrNull() ?: defaultOffset
+            clean.substringAfter('@').toLongOrNull() ?: return null to null
         } else {
             defaultOffset
         }
+        if (start < 0L) return null to null
         return len to start
     }
 
@@ -278,11 +288,15 @@ class HlsTransfer @Inject constructor(
     companion object {
         private const val TAG = "HlsTransfer"
         private const val MAX_MANIFEST_BYTES = 4 * 1024 * 1024
-        private const val MAX_KEY_BYTES = 1024
+        private const val AES_128_KEY_BYTES = 16
         private const val STREAM_BUFFER_BYTES = 64 * 1024
+        private const val THROTTLED_READ_CHUNK_BYTES = 16 * 1024
         private const val SAMPLE_HEADER_BYTES = 8 * 1024
         private const val MAX_SEGMENT_RETRIES = 3
         private const val MAX_PARALLEL_SEGMENTS = 6
+        private const val THROTTLED_PARALLEL_SEGMENTS = 2
+        private const val RATE_LIMIT_WAIT_THRESHOLD_NS = 25_000_000L
+        private const val RATE_LIMIT_FAST_THRESHOLD_NS = 5_000_000L
         private const val MAX_IN_FLIGHT_DISK_BYTES = 48L * 1024L * 1024L
         private const val STATE_FLUSH_SEGMENTS = 5
         private const val STATE_FLUSH_INTERVAL_MS = 2_000L
@@ -290,6 +304,27 @@ class HlsTransfer @Inject constructor(
         private const val HLS_STALL_READ_TIMEOUT_MS = 15_000L
         private const val WATCHDOG_TICK_MS = 1_000L
         private val watchIdSeq = AtomicLong(0L)
+
+        private val TWO_LEVEL_PUBLIC_SUFFIXES = setOf(
+            "co.uk", "org.uk", "ac.uk", "gov.uk",
+            "com.au", "net.au", "org.au",
+            "co.jp", "ne.jp", "or.jp",
+            "co.kr", "com.br", "com.cn", "com.tw", "com.hk", "com.sg",
+            "com.tr", "com.mx", "co.in", "co.nz", "co.za",
+            "co.ir", "ac.ir", "org.ir", "net.ir", "gov.ir", "sch.ir",
+            "com.ua", "com.pl", "com.ar", "com.my", "com.vn", "com.ph",
+            "co.id", "co.th"
+        )
+
+        private val SHARED_CLOUD_DOMAINS = setOf(
+            "amazonaws.com", "cloudfront.net", "googleapis.com", "azureedge.net",
+            "akamaized.net", "akamaihd.net", "fastly.net", "cloudflarestorage.com",
+            "r2.dev", "pages.dev", "workers.dev", "github.io", "githubusercontent.com",
+            "herokuapp.com", "vercel.app", "netlify.app", "firebaseapp.com",
+            "web.app", "appspot.com", "digitaloceanspaces.com", "backblazeb2.com",
+            "wasabisys.com", "b-cdn.net", "cdn77.org", "kxcdn.com",
+            "edgecastcdn.net", "llnwd.net", "windows.net"
+        )
     }
 
     data class Config(
@@ -325,6 +360,7 @@ class HlsTransfer @Inject constructor(
         val tmpDir = tempDirFor(stagingFile)
         if (tmpDir.exists()) runCatching { tmpDir.deleteRecursively() }
     }
+
     suspend fun run(
         config: Config,
         stagingFile: File,
@@ -339,14 +375,22 @@ class HlsTransfer @Inject constructor(
 
         val activeClient = clientOverride ?: client
         val tempDir = tempDirFor(stagingFile)
-        budget.acquireBase(config.downloadId)
+        val runTempDir = File(tempDir, "run_${watchIdSeq.incrementAndGet()}_${System.nanoTime()}")
+        val runHeldSlots = AtomicInteger(0)
+        val runCalls: MutableSet<Call> = Collections.newSetFromMap(ConcurrentHashMap<Call, Boolean>())
+        val isThrottled = AtomicBoolean(false)
+
+        fun cancelRunCalls() {
+            runCalls.toList().forEach { runCatching { it.cancel() } }
+        }
 
         return try {
+            budget.acquireBase(config.downloadId)
+            runHeldSlots.incrementAndGet()
+
             if (!shouldContinue()) return TransferOutcome.Paused
 
-            // Clean any stale uncommitted temp segment files from an earlier pause/crash.
-            if (tempDir.exists()) runCatching { tempDir.deleteRecursively() }
-            if (!tempDir.mkdirs() && !tempDir.isDirectory) {
+            if (!runTempDir.mkdirs() && !runTempDir.isDirectory) {
                 return TransferOutcome.Failed(
                     AppError(ErrorClass.STORAGE, "hls_temp_dir", "Could not create HLS temp workspace.")
                 )
@@ -359,8 +403,9 @@ class HlsTransfer @Inject constructor(
                 downloadId = config.downloadId,
                 url = playlistUrlToFetch,
                 allowHttp = config.allowInsecureHttp,
-                headers = config.extraHeaders,
+                headers = headersForTarget(config.url, playlistUrlToFetch, config.extraHeaders),
                 shouldContinue = shouldContinue,
+                runCalls = runCalls,
                 httpClient = activeClient
             )
             val (resolvedFirstUrl, firstText) = when (initialFetch) {
@@ -385,8 +430,9 @@ class HlsTransfer @Inject constructor(
                         downloadId = config.downloadId,
                         url = chosen.url,
                         allowHttp = config.allowInsecureHttp,
-                        headers = config.extraHeaders,
+                        headers = headersForTarget(config.url, chosen.url, config.extraHeaders),
                         shouldContinue = shouldContinue,
+                        runCalls = runCalls,
                         httpClient = activeClient
                     )
                     val (finalSubUrl, subText) = when (subFetch) {
@@ -432,49 +478,57 @@ class HlsTransfer @Inject constructor(
                 )
             )
             var startIndex = 0
-            var writtenBytes = 0L
-            if (savedState != null &&
-                stagingFile.exists() &&
-                stagingFile.length() >= savedState.bytesWritten &&
-                savedState.nextSegmentIndex in 0..mediaPlaylist.segments.size
-            ) {
-                startIndex = savedState.nextSegmentIndex
-                writtenBytes = savedState.bytesWritten
+            var committedBytes = 0L
+            val validSavedState = savedState != null &&
+                    stagingFile.exists() &&
+                    savedState.nextSegmentIndex in 1..mediaPlaylist.segments.size &&
+                    savedState.bytesWritten > 0L &&
+                    stagingFile.length() >= savedState.bytesWritten
+            if (validSavedState) {
+                startIndex = savedState!!.nextSegmentIndex
+                committedBytes = savedState.bytesWritten
                 if (savedState.mediaPlaylistUrl != mediaUrl) {
-                    writeResumeState(stateFile, ResumeState(mediaUrl, startIndex, writtenBytes))
+                    writeResumeState(stateFile, ResumeState(mediaUrl, startIndex, committedBytes))
                 }
+            } else if (savedState != null) {
+                runCatching { stateFile.delete() }
             }
+            var writtenBytes = committedBytes
             val keyCache = ConcurrentHashMap<String, ByteArray>()
             val keyLocks = ConcurrentHashMap<String, Mutex>()
             val totalSegments = mediaPlaylist.segments.size
 
             val raf = RandomAccessFile(stagingFile, "rw")
             try {
-                if (raf.length() > writtenBytes) {
-                    runCatching { raf.setLength(writtenBytes) }
+                if (raf.length() != committedBytes) {
+                    raf.setLength(committedBytes)
                 }
-                raf.seek(writtenBytes)
-                onProgress(writtenBytes, null)
+                raf.seek(committedBytes)
+                onProgress(committedBytes, null)
                 if (startIndex == 0 && !mediaPlaylist.initMapUrl.isNullOrBlank()) {
-                    val initFile = File(tempDir, "init.seg")
+                    val initFile = File(runTempDir, "init.seg")
                     val initRes = fetchStreamToFileWithRetry(
                         downloadId = config.downloadId,
                         url = mediaPlaylist.initMapUrl,
                         allowHttp = config.allowInsecureHttp,
-                        headers = config.extraHeaders,
+                        headers = headersForTarget(config.url, mediaPlaylist.initMapUrl, config.extraHeaders),
                         byteRangeStart = mediaPlaylist.initMapByteRangeStart,
                         byteRangeLength = mediaPlaylist.initMapByteRangeLength,
                         targetFile = initFile,
                         aesKey = null,
                         aesIvHex = null,
                         mediaSequence = 0L,
+                        acquireRate = acquireRate,
+                        isThrottled = isThrottled,
                         shouldContinue = shouldContinue,
+                        runCalls = runCalls,
                         httpClient = activeClient
                     )
                     when (initRes) {
                         is FileResult.Paused -> return TransferOutcome.Paused
                         is FileResult.Failed -> return TransferOutcome.Failed(initRes.error)
                         is FileResult.Ok -> {
+                            var initCommitted = false
                             try {
                                 if (!shouldContinue()) return TransferOutcome.Paused
                                 val headerSample = readSampleHeader(initRes.file, SAMPLE_HEADER_BYTES)
@@ -492,17 +546,26 @@ class HlsTransfer @Inject constructor(
                                         )
                                     )
                                 }
-                                val wroteInit = appendFileWithRate(
+                                val wroteInit = appendFileToStaging(
                                     raf = raf,
                                     sourceFile = initRes.file,
-                                    acquireRate = acquireRate,
                                     shouldContinue = shouldContinue
                                 ) { delta ->
                                     writtenBytes += delta
                                     onProgress(writtenBytes, null)
                                 }
                                 if (!wroteInit || !shouldContinue()) return TransferOutcome.Paused
+                                committedBytes = writtenBytes
+                                initCommitted = true
                             } finally {
+                                if (!initCommitted) {
+                                    writtenBytes = 0L
+                                    committedBytes = 0L
+                                    runCatching {
+                                        raf.setLength(0L)
+                                        raf.seek(0L)
+                                    }
+                                }
                                 runCatching { initRes.file.delete() }
                             }
                         }
@@ -524,7 +587,7 @@ class HlsTransfer @Inject constructor(
                     val now = SystemClock.elapsedRealtime()
                     val segDelta = latestCompletedCount - lastFlushedCompletedCount
                     if (force || segDelta >= STATE_FLUSH_SEGMENTS || (now - lastStateFlushElapsedMs) >= STATE_FLUSH_INTERVAL_MS) {
-                        writeResumeState(stateFile, ResumeState(mediaUrl, latestCompletedCount, writtenBytes))
+                        writeResumeState(stateFile, ResumeState(mediaUrl, latestCompletedCount, committedBytes))
                         lastFlushedCompletedCount = latestCompletedCount
                         lastStateFlushElapsedMs = now
                     }
@@ -555,14 +618,16 @@ class HlsTransfer @Inject constructor(
                     }
 
                     suspend fun fillWindow() {
-                        while (nextToDispatch < totalSegments && inFlight.size < MAX_PARALLEL_SEGMENTS && keepGoing()) {
+                        val parallelCap = if (isThrottled.get()) THROTTLED_PARALLEL_SEGMENTS else MAX_PARALLEL_SEGMENTS
+                        while (nextToDispatch < totalSegments && inFlight.size < parallelCap && keepGoing()) {
                             // Anti-deadlock rule: always allow at least 1 segment even if disk buffer reached cap.
                             if (inFlight.isNotEmpty() && inFlightDiskBytes.get() >= MAX_IN_FLIGHT_DISK_BYTES) {
                                 break
                             }
                             val usesExtraSlot = if (baseSlotInUse.compareAndSet(false, true)) {
                                 false
-                            } else if (budget.tryAcquireExtra(config.downloadId, MAX_PARALLEL_SEGMENTS)) {
+                            } else if (budget.tryAcquireExtra(config.downloadId, parallelCap)) {
+                                runHeldSlots.incrementAndGet()
                                 true
                             } else {
                                 break
@@ -570,8 +635,8 @@ class HlsTransfer @Inject constructor(
 
                             val segIdx = nextToDispatch++
                             val seg = mediaPlaylist.segments[segIdx]
-                            val segFile = File(tempDir, "seg_$segIdx.tmp")
-                            val deferred = async {
+                            val segFile = File(runTempDir, "seg_$segIdx.tmp")
+                            val deferred = async(start = CoroutineStart.ATOMIC) {
                                 try {
                                     val prepared = fetchAndPrepareSegmentToDisk(
                                         config = config,
@@ -579,7 +644,10 @@ class HlsTransfer @Inject constructor(
                                         targetFile = segFile,
                                         keyCache = keyCache,
                                         keyLocks = keyLocks,
+                                        acquireRate = acquireRate,
+                                        isThrottled = isThrottled,
                                         shouldContinue = keepGoing,
+                                        runCalls = runCalls,
                                         onWatchStart = { w -> activeWatches[w.id] = w },
                                         onWatchEnd = { w -> activeWatches.remove(w.id) },
                                         httpClient = activeClient
@@ -591,7 +659,7 @@ class HlsTransfer @Inject constructor(
                                         is PreparedSegmentResult.Failed -> {
                                             if (firstFailure.compareAndSet(null, prepared.error)) {
                                                 abortFlag.set(true)
-                                                activeCalls.cancelAll(config.downloadId)
+                                                cancelRunCalls()
                                             }
                                         }
                                         PreparedSegmentResult.Paused -> Unit
@@ -600,7 +668,9 @@ class HlsTransfer @Inject constructor(
                                 } finally {
                                     if (usesExtraSlot) {
                                         withContext(NonCancellable) {
-                                            budget.release(config.downloadId, 1)
+                                            if (decrementIfPositive(runHeldSlots)) {
+                                                budget.release(config.downloadId, 1)
+                                            }
                                         }
                                     } else {
                                         baseSlotInUse.set(false)
@@ -640,6 +710,8 @@ class HlsTransfer @Inject constructor(
                             val headFile = headResult.file
                             val headSize = headResult.sizeBytes
                             val segContentType = headResult.contentType
+                            val segStartOffset = committedBytes
+                            var segmentCommitted = false
                             try {
                                 if (!shouldContinue() || !coroutineContext.isActive) {
                                     return@coroutineScope TransferOutcome.Paused
@@ -672,37 +744,39 @@ class HlsTransfer @Inject constructor(
                                     return@coroutineScope TransferOutcome.Paused
                                 }
 
-                                val segStartOffset = writtenBytes
-                                val completedWrite = appendFileWithRate(
+                                val completedWrite = appendFileToStaging(
                                     raf = raf,
                                     sourceFile = headFile,
-                                    acquireRate = acquireRate,
                                     shouldContinue = shouldContinue
                                 ) { delta ->
                                     writtenBytes += delta
                                     onProgress(writtenBytes, null)
                                 }
                                 if (!completedWrite) {
+                                    return@coroutineScope TransferOutcome.Paused
+                                }
+
+                                committedBytes = writtenBytes
+                                latestCompletedCount = idx + 1
+                                segmentCommitted = true
+                                flushResumeStateIfDirty(force = false)
+
+                                val estimatedTotal = if (latestCompletedCount < totalSegments) {
+                                    ((committedBytes.toDouble() * totalSegments.toDouble()) / latestCompletedCount.toDouble())
+                                        .toLong()
+                                        .coerceAtLeast(committedBytes + 1L)
+                                } else {
+                                    committedBytes
+                                }
+                                onProgress(committedBytes, estimatedTotal)
+                            } finally {
+                                if (!segmentCommitted) {
+                                    writtenBytes = segStartOffset
                                     runCatching {
                                         raf.setLength(segStartOffset)
                                         raf.seek(segStartOffset)
                                     }
-                                    writtenBytes = segStartOffset
-                                    return@coroutineScope TransferOutcome.Paused
                                 }
-
-                                latestCompletedCount = idx + 1
-                                flushResumeStateIfDirty(force = false)
-
-                                val estimatedTotal = if (latestCompletedCount < totalSegments) {
-                                    ((writtenBytes.toDouble() * totalSegments.toDouble()) / latestCompletedCount.toDouble())
-                                        .toLong()
-                                        .coerceAtLeast(writtenBytes + 1L)
-                                } else {
-                                    writtenBytes
-                                }
-                                onProgress(writtenBytes, estimatedTotal)
-                            } finally {
                                 runCatching { headFile.delete() }
                                 inFlightDiskBytes.addAndGet(-headSize)
                             }
@@ -721,7 +795,7 @@ class HlsTransfer @Inject constructor(
                         flushResumeStateIfDirty(force = true)
                         if (inFlight.isNotEmpty()) {
                             abortFlag.set(true)
-                            activeCalls.cancelAll(config.downloadId)
+                            cancelRunCalls()
                             while (inFlight.isNotEmpty()) {
                                 inFlight.removeFirst().second.cancel()
                             }
@@ -731,9 +805,10 @@ class HlsTransfer @Inject constructor(
 
                 if (pipelineOutcome != null) return pipelineOutcome
 
+                if (!shouldContinue() || !coroutineContext.isActive) return TransferOutcome.Paused
                 raf.fd.sync()
                 cleanupState(stagingFile)
-                onCompletedExactSize(writtenBytes)
+                onCompletedExactSize(committedBytes)
                 TransferOutcome.Completed
             } finally {
                 runCatching { raf.close() }
@@ -743,26 +818,39 @@ class HlsTransfer @Inject constructor(
         } catch (e: CleartextPolicyException) {
             TransferOutcome.Failed(AppError(ErrorClass.POLICY, "cleartext_blocked", e.message ?: "HTTP blocked"))
         } catch (e: Exception) {
-            if (!shouldContinue() || !coroutineContext.isActive) {
+            if (isStorageSpaceError(e)) {
+                TransferOutcome.Failed(
+                    AppError(ErrorClass.STORAGE, "hls_no_space", "Not enough free storage space for HLS stream.")
+                )
+            } else if (!shouldContinue() || !coroutineContext.isActive) {
                 TransferOutcome.Paused
             } else {
                 RedactingLogger.e(TAG, "HLS transfer error: ${e.javaClass.simpleName}")
                 TransferOutcome.Failed(AppError(ErrorClass.TRANSIENT, "hls_io", "HLS stream download interrupted."))
             }
         } finally {
-            runCatching { if (tempDir.exists()) tempDir.deleteRecursively() }
+            cancelRunCalls()
+            runCatching { if (runTempDir.exists()) runTempDir.deleteRecursively() }
+            runCatching { tempDir.delete() }
             withContext(NonCancellable) {
-                budget.releaseAll(config.downloadId)
+                val remaining = runHeldSlots.getAndSet(0)
+                if (remaining > 0) {
+                    budget.release(config.downloadId, remaining)
+                }
             }
         }
     }
+
     private suspend fun fetchAndPrepareSegmentToDisk(
         config: Config,
         segment: HlsSegment,
         targetFile: File,
         keyCache: ConcurrentHashMap<String, ByteArray>,
         keyLocks: ConcurrentHashMap<String, Mutex>,
+        acquireRate: suspend (Int) -> Unit,
+        isThrottled: AtomicBoolean,
         shouldContinue: () -> Boolean,
+        runCalls: MutableSet<Call>,
         onWatchStart: ((ActiveCallWatch) -> Unit)? = null,
         onWatchEnd: ((ActiveCallWatch) -> Unit)? = null,
         httpClient: OkHttpClient = client
@@ -781,6 +869,7 @@ class HlsTransfer @Inject constructor(
                 keyCache = keyCache,
                 keyLocks = keyLocks,
                 shouldContinue = shouldContinue,
+                runCalls = runCalls,
                 onWatchStart = onWatchStart,
                 onWatchEnd = onWatchEnd,
                 httpClient = httpClient
@@ -797,14 +886,17 @@ class HlsTransfer @Inject constructor(
             downloadId = config.downloadId,
             url = segment.url,
             allowHttp = config.allowInsecureHttp,
-            headers = config.extraHeaders,
+            headers = headersForTarget(config.url, segment.url, config.extraHeaders),
             byteRangeStart = segment.byteRangeStart,
             byteRangeLength = segment.byteRangeLength,
             targetFile = targetFile,
             aesKey = aesKey,
             aesIvHex = segment.keyIvHex,
             mediaSequence = segment.mediaSequence,
+            acquireRate = acquireRate,
+            isThrottled = isThrottled,
             shouldContinue = shouldContinue,
+            runCalls = runCalls,
             segmentIndex = segment.index,
             onWatchStart = onWatchStart,
             onWatchEnd = onWatchEnd,
@@ -822,6 +914,7 @@ class HlsTransfer @Inject constructor(
         keyCache: ConcurrentHashMap<String, ByteArray>,
         keyLocks: ConcurrentHashMap<String, Mutex>,
         shouldContinue: () -> Boolean,
+        runCalls: MutableSet<Call>,
         onWatchStart: ((ActiveCallWatch) -> Unit)? = null,
         onWatchEnd: ((ActiveCallWatch) -> Unit)? = null,
         httpClient: OkHttpClient = client
@@ -834,8 +927,9 @@ class HlsTransfer @Inject constructor(
                 downloadId = config.downloadId,
                 url = keyUri,
                 allowHttp = config.allowInsecureHttp,
-                headers = config.extraHeaders,
+                headers = headersForTarget(config.url, keyUri, config.extraHeaders),
                 shouldContinue = shouldContinue,
+                runCalls = runCalls,
                 onWatchStart = onWatchStart,
                 onWatchEnd = onWatchEnd,
                 httpClient = httpClient
@@ -846,10 +940,10 @@ class HlsTransfer @Inject constructor(
             fetched
         }
     }
-    private suspend fun appendFileWithRate(
+
+    private suspend fun appendFileToStaging(
         raf: RandomAccessFile,
         sourceFile: File,
-        acquireRate: suspend (Int) -> Unit,
         shouldContinue: () -> Boolean,
         onDelta: suspend (Int) -> Unit
     ): Boolean {
@@ -859,7 +953,6 @@ class HlsTransfer @Inject constructor(
                 if (!shouldContinue() || !coroutineContext.isActive) return false
                 val read = input.read(buffer)
                 if (read == -1) break
-                acquireRate(read)
                 if (!shouldContinue() || !coroutineContext.isActive) return false
                 raf.write(buffer, 0, read)
                 onDelta(read)
@@ -1012,6 +1105,9 @@ class HlsTransfer @Inject constructor(
         ivHex: String?,
         mediaSequence: Long
     ): Cipher {
+        if (key.size != AES_128_KEY_BYTES) {
+            throw GeneralSecurityException("Invalid AES-128 key length: ${key.size}")
+        }
         val iv = parseIv(ivHex, mediaSequence)
         return Cipher.getInstance("AES/CBC/PKCS5Padding").apply {
             init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), IvParameterSpec(iv))
@@ -1021,15 +1117,22 @@ class HlsTransfer @Inject constructor(
     private fun parseIv(ivHex: String?, mediaSequence: Long): ByteArray {
         val iv = ByteArray(16)
         if (!ivHex.isNullOrBlank()) {
-            val clean = ivHex.trim().removePrefix("0x").removePrefix("0X").padStart(32, '0')
-            if (clean.length >= 32) {
-                for (i in 0 until 16) {
-                    val hi = Character.digit(clean[i * 2], 16)
-                    val lo = Character.digit(clean[i * 2 + 1], 16)
-                    iv[i] = (((hi.coerceAtLeast(0)) shl 4) or lo.coerceAtLeast(0)).toByte()
-                }
-                return iv
+            val clean = ivHex.trim().removePrefix("0x").removePrefix("0X")
+            if (clean.isEmpty() || clean.length > 32) {
+                throw GeneralSecurityException("Invalid HLS AES-128 IV length")
             }
+            for (ch in clean) {
+                if (Character.digit(ch, 16) < 0) {
+                    throw GeneralSecurityException("Invalid HLS AES-128 IV hex character")
+                }
+            }
+            val padded = clean.padStart(32, '0')
+            for (i in 0 until 16) {
+                val hi = Character.digit(padded[i * 2], 16)
+                val lo = Character.digit(padded[i * 2 + 1], 16)
+                iv[i] = ((hi shl 4) or lo).toByte()
+            }
+            return iv
         }
         var seq = mediaSequence
         for (i in 15 downTo 8) {
@@ -1037,6 +1140,120 @@ class HlsTransfer @Inject constructor(
             seq = seq ushr 8
         }
         return iv
+    }
+
+    private fun headersForTarget(
+        originUrl: String,
+        targetUrl: String,
+        headers: Map<String, String>
+    ): Map<String, String> {
+        if (headers.isEmpty()) return headers
+        val origin = originUrl.toHttpUrlOrNull()
+        val target = targetUrl.toHttpUrlOrNull()
+        val sameOrigin = origin != null && target != null &&
+                origin.scheme.equals(target.scheme, ignoreCase = true) &&
+                origin.host.equals(target.host, ignoreCase = true) &&
+                origin.port == target.port
+        if (sameOrigin) return headers
+
+        val allowCookie = origin != null && target != null &&
+                origin.scheme.equals("https", ignoreCase = true) &&
+                target.scheme.equals("https", ignoreCase = true) &&
+                isSameRegistrableDomainForCookie(origin.host, target.host)
+        val stripReferer = origin != null && target != null &&
+                origin.scheme.equals("https", ignoreCase = true) &&
+                !target.scheme.equals("https", ignoreCase = true)
+
+        val filtered = LinkedHashMap<String, String>(headers.size)
+        for ((k, v) in headers) {
+            when {
+                k.equals("Authorization", ignoreCase = true) -> Unit
+                k.equals("Proxy-Authorization", ignoreCase = true) -> Unit
+                k.equals("Cookie", ignoreCase = true) && !allowCookie -> Unit
+                k.equals("Referer", ignoreCase = true) && stripReferer -> Unit
+                else -> filtered[k] = v
+            }
+        }
+        return filtered
+    }
+
+    private fun isSameRegistrableDomainForCookie(originHost: String, targetHost: String): Boolean {
+        val a = originHost.trim().trimEnd('.').lowercase(Locale.US)
+        val b = targetHost.trim().trimEnd('.').lowercase(Locale.US)
+        if (a.isEmpty() || b.isEmpty()) return false
+        if (a == b) return true
+        val regA = registrableDomain(a) ?: return false
+        val regB = registrableDomain(b) ?: return false
+        if (regA != regB) return false
+        return regA !in SHARED_CLOUD_DOMAINS
+    }
+
+    private fun registrableDomain(host: String): String? {
+        if (host.contains(':') || host.all { it.isDigit() || it == '.' }) return null
+        val labels = host.split('.').filter { it.isNotEmpty() }
+        if (labels.size < 2) return null
+        val lastTwo = "${labels[labels.size - 2]}.${labels[labels.size - 1]}"
+        return if (lastTwo in TWO_LEVEL_PUBLIC_SUFFIXES) {
+            if (labels.size < 3) null else "${labels[labels.size - 3]}.$lastTwo"
+        } else {
+            lastTwo
+        }
+    }
+
+    private fun isMatchingContentRange(
+        header: String?,
+        expectedStart: Long,
+        expectedLength: Long
+    ): Boolean {
+        if (header.isNullOrBlank()) return true
+        val trimmed = header.trim()
+        if (!trimmed.startsWith("bytes ", ignoreCase = true)) return false
+        val spec = trimmed.substring(6).trim()
+        val slashIdx = spec.indexOf('/')
+        if (slashIdx <= 0) return false
+        val rangePart = spec.substring(0, slashIdx).trim()
+        val totalPart = spec.substring(slashIdx + 1).trim()
+        val dashIdx = rangePart.indexOf('-')
+        if (dashIdx <= 0 || dashIdx >= rangePart.lastIndex) return false
+        val start = rangePart.substring(0, dashIdx).trim().toLongOrNull() ?: return false
+        val end = rangePart.substring(dashIdx + 1).trim().toLongOrNull() ?: return false
+        if (start != expectedStart || end != expectedStart + expectedLength - 1L) return false
+        if (totalPart != "*") {
+            val total = totalPart.toLongOrNull() ?: return false
+            if (total <= end) return false
+        }
+        return true
+    }
+
+    private fun isStorageSpaceError(throwable: Throwable): Boolean {
+        var cur: Throwable? = throwable
+        var depth = 0
+        while (cur != null && depth < 8) {
+            if (cur is ErrnoException &&
+                (cur.errno == OsConstants.ENOSPC || cur.errno == OsConstants.EDQUOT)
+            ) {
+                return true
+            }
+            val msg = cur.message?.lowercase(Locale.US).orEmpty()
+            if (msg.contains("no space left") ||
+                msg.contains("enospc") ||
+                msg.contains("edquot") ||
+                msg.contains("disk quota exceeded")
+            ) {
+                return true
+            }
+            cur = cur.cause
+            depth++
+        }
+        return false
+    }
+
+    private fun decrementIfPositive(counter: AtomicInteger): Boolean {
+        while (true) {
+            val cur = counter.get()
+            if (cur <= 0) return false
+            if (counter.compareAndSet(cur, cur - 1)) return true
+        }
     }
 
     private sealed interface FetchResult {
@@ -1062,12 +1279,14 @@ class HlsTransfer @Inject constructor(
         data object Paused : PreparedSegmentResult
         data class Failed(val error: AppError) : PreparedSegmentResult
     }
+
     private fun fetchText(
         downloadId: Long,
         url: String,
         allowHttp: Boolean,
         headers: Map<String, String>,
         shouldContinue: () -> Boolean,
+        runCalls: MutableSet<Call>,
         httpClient: OkHttpClient = client
     ): FetchResult {
         if (!shouldContinue()) return FetchResult.Paused
@@ -1076,6 +1295,7 @@ class HlsTransfer @Inject constructor(
             .tag(AllowHttpTag::class.java, AllowHttpTag(allowHttp))
         headers.forEach { (k, v) -> reqBuilder.header(k, v) }
         val call = httpClient.newCall(reqBuilder.build())
+        runCalls.add(call)
         activeCalls.register(downloadId, call)
         return try {
             call.execute().use { resp ->
@@ -1116,15 +1336,18 @@ class HlsTransfer @Inject constructor(
             if (!shouldContinue() || call.isCanceled()) FetchResult.Paused
             else FetchResult.Failed(AppError(ErrorClass.TRANSIENT, "hls_manifest_io", "Could not fetch HLS playlist."))
         } finally {
+            runCalls.remove(call)
             activeCalls.unregister(downloadId, call)
         }
     }
+
     private suspend fun fetchKeyBytesWithRetry(
         downloadId: Long,
         url: String,
         allowHttp: Boolean,
         headers: Map<String, String>,
         shouldContinue: () -> Boolean,
+        runCalls: MutableSet<Call>,
         onWatchStart: ((ActiveCallWatch) -> Unit)? = null,
         onWatchEnd: ((ActiveCallWatch) -> Unit)? = null,
         httpClient: OkHttpClient = client
@@ -1148,6 +1371,7 @@ class HlsTransfer @Inject constructor(
             } else {
                 null
             }
+            runCalls.add(call)
             activeCalls.register(downloadId, call)
             if (watch != null) onWatchStart?.invoke(watch)
             try {
@@ -1162,8 +1386,8 @@ class HlsTransfer @Inject constructor(
                     if (resp.isSuccessful) {
                         val body = resp.body
                         if (body != null) {
-                            val out = ByteArrayOutputStream(32)
-                            val buf = ByteArray(256)
+                            val out = ByteArrayOutputStream(AES_128_KEY_BYTES)
+                            val buf = ByteArray(64)
                             var total = 0
                             body.byteStream().use { input ->
                                 while (true) {
@@ -1176,7 +1400,7 @@ class HlsTransfer @Inject constructor(
                                     }
                                     if (read == -1) break
                                     total += read
-                                    if (total > MAX_KEY_BYTES) {
+                                    if (total > AES_128_KEY_BYTES) {
                                         return BytesResult.Failed(
                                             AppError(ErrorClass.PERMANENT, "hls_invalid_key", "HLS decryption key is invalid.")
                                         )
@@ -1185,9 +1409,19 @@ class HlsTransfer @Inject constructor(
                                 }
                             }
                             if (!shouldContinue()) return BytesResult.Paused
-                            return BytesResult.Ok(out.toByteArray())
+                            val keyBytes = out.toByteArray()
+                            if (keyBytes.isEmpty()) {
+                                lastError = AppError(ErrorClass.TRANSIENT, "hls_empty_key", "Empty HLS key response.")
+                            } else if (keyBytes.size != AES_128_KEY_BYTES) {
+                                return BytesResult.Failed(
+                                    AppError(ErrorClass.PERMANENT, "hls_invalid_key", "HLS decryption key must be 16 bytes.")
+                                )
+                            } else {
+                                return BytesResult.Ok(keyBytes)
+                            }
+                        } else {
+                            lastError = AppError(ErrorClass.TRANSIENT, "hls_empty_key", "Empty HLS key response.")
                         }
-                        lastError = AppError(ErrorClass.TRANSIENT, "hls_empty_key", "Empty HLS key response.")
                     } else {
                         val err = CapabilityProber.mapHttpFailure(resp.code)
                         if (err.errorClass != ErrorClass.TRANSIENT) return BytesResult.Failed(err)
@@ -1210,6 +1444,7 @@ class HlsTransfer @Inject constructor(
             } finally {
                 watch?.endNetworkWait()
                 if (watch != null) onWatchEnd?.invoke(watch)
+                runCalls.remove(call)
                 activeCalls.unregister(downloadId, call)
             }
         }
@@ -1229,12 +1464,16 @@ class HlsTransfer @Inject constructor(
         aesKey: ByteArray?,
         aesIvHex: String?,
         mediaSequence: Long,
+        acquireRate: suspend (Int) -> Unit,
+        isThrottled: AtomicBoolean,
         shouldContinue: () -> Boolean,
+        runCalls: MutableSet<Call>,
         segmentIndex: Int = -1,
         onWatchStart: ((ActiveCallWatch) -> Unit)? = null,
         onWatchEnd: ((ActiveCallWatch) -> Unit)? = null,
         httpClient: OkHttpClient = client
     ): FileResult {
+        val hasByteRange = byteRangeStart != null && byteRangeLength != null && byteRangeLength > 0L
         var lastError: AppError? = null
         repeat(MAX_SEGMENT_RETRIES) { attempt ->
             if (!shouldContinue() || !coroutineContext.isActive) return FileResult.Paused
@@ -1249,8 +1488,8 @@ class HlsTransfer @Inject constructor(
                 .header("Accept-Encoding", "identity")
                 .tag(AllowHttpTag::class.java, AllowHttpTag(allowHttp))
             headers.forEach { (k, v) -> reqBuilder.header(k, v) }
-            if (byteRangeStart != null && byteRangeLength != null && byteRangeLength > 0L) {
-                reqBuilder.header("Range", "bytes=$byteRangeStart-${byteRangeStart + byteRangeLength - 1}")
+            if (hasByteRange) {
+                reqBuilder.header("Range", "bytes=$byteRangeStart-${byteRangeStart!! + byteRangeLength!! - 1}")
             }
 
             val call = httpClient.newCall(reqBuilder.build())
@@ -1259,6 +1498,7 @@ class HlsTransfer @Inject constructor(
             } else {
                 null
             }
+            runCalls.add(call)
             activeCalls.register(downloadId, call)
             if (watch != null) onWatchStart?.invoke(watch)
             try {
@@ -1273,6 +1513,27 @@ class HlsTransfer @Inject constructor(
                     if (resp.isSuccessful || resp.code == 206) {
                         val body = resp.body
                         if (body != null) {
+                            if (hasByteRange) {
+                                val rangeValid = when (resp.code) {
+                                    206 -> isMatchingContentRange(
+                                        resp.header("Content-Range"),
+                                        byteRangeStart!!,
+                                        byteRangeLength!!
+                                    )
+                                    200 -> byteRangeStart == 0L && body.contentLength() == byteRangeLength
+                                    else -> false
+                                }
+                                if (!rangeValid) {
+                                    return FileResult.Failed(
+                                        AppError(
+                                            ErrorClass.PERMANENT,
+                                            "hls_byterange_mismatch",
+                                            "Server did not honor HLS byte range."
+                                        )
+                                    )
+                                }
+                            }
+
                             val expectedLen = body.contentLength()
                             val cipher = if (aesKey != null) {
                                 createAes128DecryptCipher(aesKey, aesIvHex, mediaSequence)
@@ -1283,6 +1544,7 @@ class HlsTransfer @Inject constructor(
                             var rawReadTotal = 0L
                             var writtenOnDisk = 0L
                             var pausedMidStream = false
+                            var fastRateReads = 0
 
                             body.byteStream().use { input ->
                                 FileOutputStream(targetFile).use { out ->
@@ -1291,14 +1553,45 @@ class HlsTransfer @Inject constructor(
                                             pausedMidStream = true
                                             break
                                         }
+                                        val maxRead = if (isThrottled.get()) THROTTLED_READ_CHUNK_BYTES else STREAM_BUFFER_BYTES
                                         watch?.beginNetworkWait(HLS_STALL_READ_TIMEOUT_MS)
                                         val read = try {
-                                            input.read(chunk)
+                                            input.read(chunk, 0, maxRead)
                                         } finally {
                                             watch?.endNetworkWait()
                                         }
                                         if (read == -1) break
                                         rawReadTotal += read
+                                        if (hasByteRange && rawReadTotal > byteRangeLength!!) {
+                                            runCatching { targetFile.delete() }
+                                            return FileResult.Failed(
+                                                AppError(
+                                                    ErrorClass.PERMANENT,
+                                                    "hls_byterange_mismatch",
+                                                    "HLS byte range response exceeded requested length."
+                                                )
+                                            )
+                                        }
+
+                                        val beforeRateNs = System.nanoTime()
+                                        acquireRate(read)
+                                        val rateWaitNs = System.nanoTime() - beforeRateNs
+                                        if (rateWaitNs >= RATE_LIMIT_WAIT_THRESHOLD_NS) {
+                                            isThrottled.set(true)
+                                            fastRateReads = 0
+                                        } else if (isThrottled.get() && rateWaitNs <= RATE_LIMIT_FAST_THRESHOLD_NS) {
+                                            fastRateReads++
+                                            if (fastRateReads >= 4) {
+                                                isThrottled.set(false)
+                                                fastRateReads = 0
+                                            }
+                                        }
+
+                                        if (!shouldContinue()) {
+                                            pausedMidStream = true
+                                            break
+                                        }
+
                                         if (cipher != null) {
                                             val plain = cipher.update(chunk, 0, read)
                                             if (plain != null && plain.isNotEmpty()) {
@@ -1311,8 +1604,11 @@ class HlsTransfer @Inject constructor(
                                         }
                                     }
                                     if (!pausedMidStream && shouldContinue()) {
-                                        if (expectedLen >= 0L && rawReadTotal < expectedLen) {
-                                            throw java.io.EOFException("Truncated HLS segment ($rawReadTotal < $expectedLen)")
+                                        if (hasByteRange && rawReadTotal < byteRangeLength!!) {
+                                            throw EOFException("Truncated HLS byte range ($rawReadTotal < $byteRangeLength)")
+                                        }
+                                        if (!hasByteRange && expectedLen >= 0L && rawReadTotal < expectedLen) {
+                                            throw EOFException("Truncated HLS segment ($rawReadTotal < $expectedLen)")
                                         }
                                         if (cipher != null) {
                                             val finalBlock = cipher.doFinal()
@@ -1355,6 +1651,11 @@ class HlsTransfer @Inject constructor(
                 )
             } catch (e: Exception) {
                 runCatching { targetFile.delete() }
+                if (isStorageSpaceError(e)) {
+                    return FileResult.Failed(
+                        AppError(ErrorClass.STORAGE, "hls_no_space", "Not enough free storage space for HLS stream.")
+                    )
+                }
                 if (!shouldContinue()) return FileResult.Paused
                 if (watch?.stalled?.get() == true) {
                     lastError = AppError(ErrorClass.TRANSIENT, "hls_seg_stalled", "HLS segment stalled.")
@@ -1366,6 +1667,7 @@ class HlsTransfer @Inject constructor(
             } finally {
                 watch?.endNetworkWait()
                 if (watch != null) onWatchEnd?.invoke(watch)
+                runCalls.remove(call)
                 activeCalls.unregister(downloadId, call)
             }
         }

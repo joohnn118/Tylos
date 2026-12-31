@@ -8,25 +8,26 @@ import android.os.BatteryManager
 import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import com.udm.common.*
-import dagger.hilt.android.qualifiers.ApplicationContext
-import kotlinx.coroutines.flow.SharingStarted
-import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.stateIn
 import com.udm.data.*
 import com.udm.network.ConnectivityObserver
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -37,6 +38,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.coroutines.coroutineContext
 import kotlin.math.abs
 import kotlin.math.min
 import kotlin.math.pow
@@ -50,31 +52,38 @@ class TokenBucket(@Volatile var bytesPerSecond: Long) {
         if (bytes <= 0) return
         var remaining = bytes.toLong()
         while (remaining > 0L) {
+            coroutineContext.ensureActive()
             val rate = bytesPerSecond
             if (rate <= 0L) return
-            val chunk = minOf(remaining, rate)
-            val waitMillis = mutex.withLock {
+            val (consumed, waitMillis) = mutex.withLock {
                 refillLocked(rate)
-                if (available >= chunk) {
-                    available -= chunk
-                    0L
+                if (available >= 1.0) {
+                    val take = minOf(remaining, available.toLong().coerceAtLeast(1L))
+                    available -= take.toDouble()
+                    take to 0L
                 } else {
-                    (((chunk - available) / rate) * 1000.0).toLong().coerceAtLeast(1L)
+                    val target = minOf(remaining, maxOf(1L, rate / 20L))
+                    val wait = (((target - available) / rate) * 1000.0).toLong().coerceAtLeast(1L)
+                    0L to wait
                 }
             }
-            if (waitMillis == 0L) {
-                remaining -= chunk
+            if (consumed > 0L) {
+                remaining -= consumed
             } else {
-                delay(waitMillis)
+                delay(minOf(waitMillis, MAX_SLEEP_SLICE_MS))
             }
         }
     }
 
     private fun refillLocked(rate: Long) {
         val now = System.nanoTime()
-        val elapsedSeconds = (now - lastRefill) / 1_000_000_000.0
+        val elapsedSeconds = (now - lastRefill).coerceAtLeast(0L) / 1_000_000_000.0
         lastRefill = now
         available = (available + elapsedSeconds * rate).coerceAtMost(rate.toDouble())
+    }
+
+    private companion object {
+        const val MAX_SLEEP_SLICE_MS = 250L
     }
 }
 
@@ -134,6 +143,7 @@ class DataQuotaManager @Inject constructor(
     private val lastFlushedWifi = AtomicLong(0L)
     private val lastFlushedCellular = AtomicLong(0L)
     private val lastFlushTimeMs = AtomicLong(0L)
+    private val lastFlushFailureElapsedMs = AtomicLong(0L)
     private val lastSnapshotEmitElapsedMs = AtomicLong(0L)
     private val flushScheduled = AtomicBoolean(false)
 
@@ -187,6 +197,7 @@ class DataQuotaManager @Inject constructor(
             cellularUsed.set(s.cellularUsedBytes.coerceAtLeast(0L))
             lastFlushedWifi.set(wifiUsed.get())
             lastFlushedCellular.set(cellularUsed.get())
+            lastFlushTimeMs.set(System.currentTimeMillis())
             activeNetworkType = connectivity.current().type
             initialized = true
             emitSnapshot()
@@ -240,7 +251,6 @@ class DataQuotaManager @Inject constructor(
         maybeScheduleFlush()
         return true
     }
-
     suspend fun flushNow() {
         if (!initialized) return
         persistMutex.withLock {
@@ -249,9 +259,13 @@ class DataQuotaManager @Inject constructor(
             if (w != lastFlushedWifi.get() || c != lastFlushedCellular.get()) {
                 runCatching {
                     settings.setDataCapUsage(wifiUsedBytes = w, cellularUsedBytes = c)
+                }.onSuccess {
                     lastFlushedWifi.set(w)
                     lastFlushedCellular.set(c)
                     lastFlushTimeMs.set(System.currentTimeMillis())
+                    lastFlushFailureElapsedMs.set(0L)
+                }.onFailure {
+                    lastFlushFailureElapsedMs.set(SystemClock.elapsedRealtime())
                 }
             }
         }
@@ -275,9 +289,13 @@ class DataQuotaManager @Inject constructor(
     suspend fun resetWifiUsed() {
         ensureInitialized()
         persistMutex.withLock {
+            val c = cellularUsed.get()
+            settings.setDataCapUsage(wifiUsedBytes = 0L, cellularUsedBytes = c)
             wifiUsed.set(0L)
             lastFlushedWifi.set(0L)
-            settings.setDataCapUsage(wifiUsedBytes = 0L, cellularUsedBytes = cellularUsed.get())
+            lastFlushedCellular.set(c)
+            lastFlushTimeMs.set(System.currentTimeMillis())
+            lastFlushFailureElapsedMs.set(0L)
         }
         emitSnapshot()
         evaluateCurrentNetworkPolicy(allowAutoResume = true)
@@ -301,9 +319,13 @@ class DataQuotaManager @Inject constructor(
     suspend fun resetCellularUsed() {
         ensureInitialized()
         persistMutex.withLock {
+            val w = wifiUsed.get()
+            settings.setDataCapUsage(wifiUsedBytes = w, cellularUsedBytes = 0L)
             cellularUsed.set(0L)
+            lastFlushedWifi.set(w)
             lastFlushedCellular.set(0L)
-            settings.setDataCapUsage(wifiUsedBytes = wifiUsed.get(), cellularUsedBytes = 0L)
+            lastFlushTimeMs.set(System.currentTimeMillis())
+            lastFlushFailureElapsedMs.set(0L)
         }
         emitSnapshot()
         evaluateCurrentNetworkPolicy(allowAutoResume = true)
@@ -336,13 +358,33 @@ class DataQuotaManager @Inject constructor(
             activeCalls.cancelAll(id)
         }
     }
-
     private fun maybeScheduleFlush() {
+        val lastFail = lastFlushFailureElapsedMs.get()
+        if (lastFail > 0L && (SystemClock.elapsedRealtime() - lastFail) < FLUSH_FAILURE_BACKOFF_MS) {
+            return
+        }
         val now = System.currentTimeMillis()
+        val elapsedMs = now - lastFlushTimeMs.get()
         val deltaW = abs(wifiUsed.get() - lastFlushedWifi.get())
         val deltaC = abs(cellularUsed.get() - lastFlushedCellular.get())
-        val shouldFlush = (deltaW + deltaC) >= FLUSH_THRESHOLD_BYTES ||
-                (now - lastFlushTimeMs.get()) >= FLUSH_INTERVAL_MS
+        val pendingDelta = deltaW + deltaC
+        if (pendingDelta <= 0L) return
+
+        val remainingCap: Long? = when (activeNetworkType) {
+            NetworkType.WIFI -> if (wifiCapEnabled && wifiCapBytes > 0L) (wifiCapBytes - wifiUsed.get()) else null
+            NetworkType.CELLULAR -> if (cellularCapEnabled && cellularCapBytes > 0L) (cellularCapBytes - cellularUsed.get()) else null
+            else -> null
+        }
+
+        val shouldFlush = when {
+            remainingCap == null ->
+                pendingDelta >= NO_CAP_FLUSH_THRESHOLD_BYTES || elapsedMs >= NO_CAP_FLUSH_INTERVAL_MS
+            remainingCap <= NEAR_CAP_THRESHOLD_BYTES ->
+                pendingDelta >= NEAR_CAP_FLUSH_BYTES || elapsedMs >= NEAR_CAP_FLUSH_INTERVAL_MS
+            else ->
+                pendingDelta >= CAP_FLUSH_THRESHOLD_BYTES || elapsedMs >= CAP_FLUSH_INTERVAL_MS
+        }
+
         if (shouldFlush && flushScheduled.compareAndSet(false, true)) {
             scope.launch {
                 try {
@@ -353,6 +395,7 @@ class DataQuotaManager @Inject constructor(
             }
         }
     }
+
     private fun emitSnapshot(force: Boolean = true) {
         val now = SystemClock.elapsedRealtime()
         if (!force) {
@@ -371,8 +414,14 @@ class DataQuotaManager @Inject constructor(
     }
 
     private companion object {
-        const val FLUSH_THRESHOLD_BYTES = 512L * 1024L
-        const val FLUSH_INTERVAL_MS = 2_000L
+        const val NO_CAP_FLUSH_INTERVAL_MS = 20_000L
+        const val NO_CAP_FLUSH_THRESHOLD_BYTES = 32L * 1024L * 1024L
+        const val CAP_FLUSH_THRESHOLD_BYTES = 4L * 1024L * 1024L
+        const val CAP_FLUSH_INTERVAL_MS = 5_000L
+        const val NEAR_CAP_THRESHOLD_BYTES = 4L * 1024L * 1024L
+        const val NEAR_CAP_FLUSH_BYTES = 512L * 1024L
+        const val NEAR_CAP_FLUSH_INTERVAL_MS = 2_000L
+        const val FLUSH_FAILURE_BACKOFF_MS = 5_000L
         const val SNAPSHOT_EMIT_INTERVAL_MS = 500L
     }
 }
@@ -392,6 +441,7 @@ class RetryPolicy(
         return min(baseSeconds.coerceAtLeast(1) * 1000L * factor, 30 * 60 * 1000L)
     }
 }
+
 @Singleton
 class ProgressAggregator @Inject constructor(
     private val checkpointDao: CheckpointDao,
@@ -409,7 +459,8 @@ class ProgressAggregator @Inject constructor(
         var lastAnalyticsBytes: Long,
         var lastAnalyticsTimeMs: Long,
         var lastCheckpointedBytes: Long,
-        val networkType: NetworkType
+        val networkType: NetworkType,
+        val resetGeneration: AtomicLong = AtomicLong(0L)
     )
 
     private val trackers = ConcurrentHashMap<Long, ActiveTracker>()
@@ -422,6 +473,7 @@ class ProgressAggregator @Inject constructor(
 
     private val _publishingProgress = MutableStateFlow(emptyMap<Long, Float>())
     val publishingProgress = _publishingProgress.asStateFlow()
+
     private val scope = CoroutineScope(SupervisorJob() + dispatchers.io)
     private val flushMutex = Mutex()
     private val pendingSamples = ArrayList<SpeedSampleEntity>(32)
@@ -430,6 +482,7 @@ class ProgressAggregator @Inject constructor(
     private var lastAnalyticsSampleElapsedMs: Long = 0L
     private var lastAnalyticsFlushElapsedMs: Long = 0L
     private var lastCheckpointFlushElapsedMs: Long = 0L
+
     fun register(downloadId: Long, token: String, initialBytes: Long, networkType: NetworkType) {
         val nowWall = System.currentTimeMillis()
         val nowElapsed = SystemClock.elapsedRealtime()
@@ -462,9 +515,64 @@ class ProgressAggregator @Inject constructor(
         segmentHandles.remove(downloadId)
     }
 
-    fun reportAbsolute(downloadId: Long, totalDownloadedBytes: Long) {
-        trackers[downloadId]?.bytes?.set(totalDownloadedBytes)
+    suspend fun flushAndUnregisterSegments(downloadId: Long) = flushMutex.withLock {
+        val handles = segmentHandles.remove(downloadId).orEmpty()
+        if (handles.isNotEmpty()) {
+            val segUpdates = handles.map {
+                CheckpointDao.SegmentProgress(it.rowId, it.currentByte)
+            }
+            val succeeded = runCatching {
+                checkpointDao.checkpoint(emptyList(), segUpdates)
+            }.isSuccess
+            if (succeeded) {
+                handles.forEachIndexed { idx, handle ->
+                    handle.ackCheckpointed(segUpdates[idx].currentByte)
+                }
+            }
+        }
     }
+    fun reportAbsolute(downloadId: Long, totalDownloadedBytes: Long) {
+        val tracker = trackers[downloadId] ?: return
+        val safeBytes = totalDownloadedBytes.coerceAtLeast(0L)
+        val prev = tracker.bytes.getAndSet(safeBytes)
+        if (safeBytes < prev) {
+            synchronized(tracker) {
+                val nowElapsed = SystemClock.elapsedRealtime()
+                val nowWall = System.currentTimeMillis()
+                tracker.resetGeneration.incrementAndGet()
+                tracker.baseBytes = safeBytes
+                tracker.lastUiBytes = safeBytes
+                tracker.lastUiElapsedMs = nowElapsed
+                tracker.prevUiDelta = 0L
+                tracker.prevUiElapsedMs = 0L
+                tracker.lastAnalyticsBytes = safeBytes
+                tracker.lastAnalyticsTimeMs = nowWall
+                tracker.lastCheckpointedBytes = safeBytes
+            }
+        }
+    }
+
+    suspend fun resetProgress(downloadId: Long, bytes: Long = 0L) = flushMutex.withLock {
+        val safeBytes = bytes.coerceAtLeast(0L)
+        val tracker = trackers[downloadId] ?: return@withLock
+        synchronized(tracker) {
+            val nowElapsed = SystemClock.elapsedRealtime()
+            val nowWall = System.currentTimeMillis()
+            tracker.bytes.set(safeBytes)
+            tracker.resetGeneration.incrementAndGet()
+            tracker.baseBytes = safeBytes
+            tracker.lastUiBytes = safeBytes
+            tracker.lastUiElapsedMs = nowElapsed
+            tracker.prevUiDelta = 0L
+            tracker.prevUiElapsedMs = 0L
+            tracker.lastAnalyticsBytes = safeBytes
+            tracker.lastAnalyticsTimeMs = nowWall
+            tracker.lastCheckpointedBytes = safeBytes
+        }
+        _liveBytes.update { if (downloadId in it) it + (downloadId to safeBytes) else it }
+        _liveSpeeds.update { if (downloadId in it) it + (downloadId to 0L) else it }
+    }
+
     fun reportDelta(downloadId: Long, deltaBytes: Long) {
         if (deltaBytes <= 0L) return
         trackers[downloadId]?.bytes?.addAndGet(deltaBytes)
@@ -492,6 +600,7 @@ class ProgressAggregator @Inject constructor(
     fun totalSpeed(): Long = _liveSpeeds.value.values.sum()
 
     suspend fun flushOnce() = tick(forceCheckpoint = true, forceAnalytics = true)
+
     private suspend fun tick(
         forceCheckpoint: Boolean,
         forceAnalytics: Boolean
@@ -504,43 +613,43 @@ class ProgressAggregator @Inject constructor(
 
         val speeds = HashMap<Long, Long>(trackers.size)
         val bytesMap = HashMap<Long, Long>(trackers.size)
-        val downloadUpdates = if (doCheckpoint) ArrayList<CheckpointDao.DownloadProgress>(trackers.size) else null
+        val downloadCandidates = if (doCheckpoint) {
+            ArrayList<Triple<ActiveTracker, CheckpointDao.DownloadProgress, Long>>(trackers.size)
+        } else {
+            null
+        }
 
         for ((id, tracker) in trackers) {
-            val current = tracker.bytes.get()
-            val uiElapsed = (nowElapsed - tracker.lastUiElapsedMs).coerceAtLeast(1L)
-            val uiDelta = (current - tracker.lastUiBytes).coerceAtLeast(0L)
-            val windowBytes = tracker.prevUiDelta + uiDelta
-            val windowMs = (tracker.prevUiElapsedMs + uiElapsed).coerceAtLeast(1L)
-            val uiBps = (windowBytes * 1_000L) / windowMs
+            val current: Long
+            val uiBps: Long
+            val gen: Long
+            val shouldQueueCheckpoint: Boolean
+            var sampleEntity: SpeedSampleEntity? = null
 
-            tracker.prevUiDelta = uiDelta
-            tracker.prevUiElapsedMs = uiElapsed
-            tracker.lastUiBytes = current
-            tracker.lastUiElapsedMs = nowElapsed
+            synchronized(tracker) {
+                gen = tracker.resetGeneration.get()
+                current = tracker.bytes.get()
+                val uiElapsed = (nowElapsed - tracker.lastUiElapsedMs).coerceAtLeast(1L)
+                val uiDelta = (current - tracker.lastUiBytes).coerceAtLeast(0L)
+                val windowBytes = tracker.prevUiDelta + uiDelta
+                val windowMs = (tracker.prevUiElapsedMs + uiElapsed).coerceAtLeast(1L)
+                uiBps = (windowBytes * 1_000L) / windowMs
 
-            speeds[id] = uiBps
-            bytesMap[id] = current
+                tracker.prevUiDelta = uiDelta
+                tracker.prevUiElapsedMs = uiElapsed
+                tracker.lastUiBytes = current
+                tracker.lastUiElapsedMs = nowElapsed
 
-            if (downloadUpdates != null && (forceCheckpoint || current != tracker.lastCheckpointedBytes)) {
-                tracker.lastCheckpointedBytes = current
-                downloadUpdates.add(
-                    CheckpointDao.DownloadProgress(
-                        downloadId = id,
-                        downloadedBytes = current,
-                        ownerToken = tracker.token
-                    )
-                )
-            }
+                shouldQueueCheckpoint = downloadCandidates != null &&
+                        (forceCheckpoint || current != tracker.lastCheckpointedBytes)
 
-            if (takeSample) {
-                val sampleElapsedMs = (nowWall - tracker.lastAnalyticsTimeMs).coerceAtLeast(1L)
-                val sampleDelta = (current - tracker.lastAnalyticsBytes).coerceAtLeast(0L)
-                val sampleBps = (sampleDelta * 1_000L) / sampleElapsedMs
-                tracker.lastAnalyticsBytes = current
-                tracker.lastAnalyticsTimeMs = nowWall
-                pendingSamples.add(
-                    SpeedSampleEntity(
+                if (takeSample) {
+                    val sampleElapsedMs = (nowWall - tracker.lastAnalyticsTimeMs).coerceAtLeast(1L)
+                    val sampleDelta = (current - tracker.lastAnalyticsBytes).coerceAtLeast(0L)
+                    val sampleBps = (sampleDelta * 1_000L) / sampleElapsedMs
+                    tracker.lastAnalyticsBytes = current
+                    tracker.lastAnalyticsTimeMs = nowWall
+                    sampleEntity = SpeedSampleEntity(
                         downloadId = id,
                         timestamp = nowWall,
                         bytesPerSecond = sampleBps,
@@ -548,8 +657,26 @@ class ProgressAggregator @Inject constructor(
                         networkType = tracker.networkType,
                         granularity = SampleGranularity.SECOND
                     )
+                }
+            }
+
+            speeds[id] = uiBps
+            bytesMap[id] = current
+
+            if (shouldQueueCheckpoint && downloadCandidates != null) {
+                downloadCandidates.add(
+                    Triple(
+                        tracker,
+                        CheckpointDao.DownloadProgress(
+                            downloadId = id,
+                            downloadedBytes = current,
+                            ownerToken = tracker.token
+                        ),
+                        gen
+                    )
                 )
             }
+            sampleEntity?.let { pendingSamples.add(it) }
         }
         if (takeSample) {
             lastAnalyticsSampleElapsedMs = nowElapsed
@@ -569,19 +696,37 @@ class ProgressAggregator @Inject constructor(
             next
         }
 
-        if (downloadUpdates != null) {
+        if (downloadCandidates != null) {
             lastCheckpointFlushElapsedMs = nowElapsed
+            val validEntries = downloadCandidates.filter { (tracker, _, gen) ->
+                tracker.resetGeneration.get() == gen
+            }
+            val downloadUpdates = validEntries.map { it.second }
             val segUpdates = ArrayList<CheckpointDao.SegmentProgress>()
+            val segAcks = ArrayList<Pair<SegmentHandle, Long>>()
             for (handles in segmentHandles.values) {
                 for (handle in handles) {
-                    val dirtyByte = if (forceCheckpoint) handle.currentByte else handle.consumeDirtyCheckpoint()
+                    val dirtyByte = if (forceCheckpoint) handle.currentByte else handle.peekDirtyCheckpoint()
                     if (dirtyByte != null) {
                         segUpdates.add(CheckpointDao.SegmentProgress(handle.rowId, dirtyByte))
+                        segAcks.add(handle to dirtyByte)
                     }
                 }
             }
             if (downloadUpdates.isNotEmpty() || segUpdates.isNotEmpty()) {
-                runCatching { checkpointDao.checkpoint(downloadUpdates, segUpdates) }
+                val succeeded = runCatching { checkpointDao.checkpoint(downloadUpdates, segUpdates) }.isSuccess
+                if (succeeded) {
+                    validEntries.forEach { (tracker, progress, gen) ->
+                        synchronized(tracker) {
+                            if (tracker.resetGeneration.get() == gen) {
+                                tracker.lastCheckpointedBytes = progress.downloadedBytes
+                            }
+                        }
+                    }
+                    segAcks.forEach { (handle, bytes) ->
+                        handle.ackCheckpointed(bytes)
+                    }
+                }
             }
         }
         if (flushAnalytics && pendingSamples.isNotEmpty()) {
@@ -599,7 +744,7 @@ class ProgressAggregator @Inject constructor(
             val segUpdates = handles.map {
                 CheckpointDao.SegmentProgress(it.rowId, it.currentByte)
             }
-            runCatching {
+            val succeeded = runCatching {
                 checkpointDao.checkpoint(
                     listOf(
                         CheckpointDao.DownloadProgress(
@@ -610,6 +755,11 @@ class ProgressAggregator @Inject constructor(
                     ),
                     segUpdates
                 )
+            }.isSuccess
+            if (succeeded) {
+                handles.forEachIndexed { idx, handle ->
+                    handle.ackCheckpointed(segUpdates[idx].currentByte)
+                }
             }
         }
         if (pendingSamples.isNotEmpty()) {
@@ -647,6 +797,7 @@ class ProgressAggregator @Inject constructor(
             }
         }
     }
+
     private companion object {
         const val UI_TICK_MS = 500L
         const val ANALYTICS_SAMPLE_INTERVAL_MS = 1_000L
@@ -702,4 +853,3 @@ class BatteryGuard @Inject constructor(
         }
     }
 }
-

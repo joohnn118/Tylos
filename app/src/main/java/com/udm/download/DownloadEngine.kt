@@ -18,6 +18,7 @@ import com.udm.network.SegmentedHttpClient
 import okhttp3.OkHttpClient
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.IOException
 import com.udm.storage.FileNameSanitizer
 import com.udm.storage.Publisher
 import com.udm.storage.Sha256Verifier
@@ -35,9 +36,11 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -93,6 +96,7 @@ class DownloadEngine @Inject constructor(
         const val HEARTBEAT_MILLIS = 30_000L
         private const val VPN_AUTO_MAX_CONNECTIONS = 6
     }
+
     enum class Result { COMPLETED, FAILED, PAUSED, CANCELLED, LOST_LEASE, SKIPPED }
 
     suspend fun execute(downloadId: Long, hostType: ExecutionHost = ExecutionHost.FOREGROUND_SERVICE): Result {
@@ -113,8 +117,9 @@ class DownloadEngine @Inject constructor(
             RedactingLogger.d(TAG, "Lease busy for $downloadId")
             return Result.LOST_LEASE
         }
-
+        activeCalls.beginLease(downloadId, token)
         val leaseLost = AtomicBoolean(false)
+        val leaseLostSignal = CompletableDeferred<Unit>()
         val heartbeatScope = CoroutineScope(SupervisorJob() + dispatchers.io)
         val heartbeat = heartbeatScope.launch {
             while (isActive) {
@@ -122,21 +127,27 @@ class DownloadEngine @Inject constructor(
                 if (downloadDao.heartbeat(downloadId, token, System.currentTimeMillis()) == 0) {
                     RedactingLogger.w(TAG, "Lease lost mid-transfer for $downloadId; stopping")
                     leaseLost.set(true)
-                    activeCalls.cancelAll(downloadId)
+                    leaseLostSignal.complete(Unit)
+                    activeCalls.cancelForLease(downloadId, token)
                     break
                 }
             }
         }
 
         return try {
-            runUnderLease(downloadId, token, hostType, leaseLost)
+            runUnderLease(downloadId, token, hostType, leaseLost, leaseLostSignal)
         } finally {
             heartbeat.cancel()
             heartbeatScope.cancel()
-            activeCalls.cancelAll(downloadId)
+            activeCalls.cancelForLease(downloadId, token)
+            activeCalls.endLease(downloadId, token)
             withContext(NonCancellable) {
                 downloadDao.releaseLease(downloadId, token)
-                aggregator.finalizeAndRemove(downloadId)
+                val shouldFinalizeAggregator = !leaseLost.get() ||
+                        runCatching { downloadDao.getById(downloadId)?.ownerToken == null }.getOrDefault(false)
+                if (shouldFinalizeAggregator) {
+                    aggregator.finalizeAndRemove(downloadId)
+                }
             }
         }
     }
@@ -166,11 +177,11 @@ class DownloadEngine @Inject constructor(
                     } else {
                         PauseReason.USER
                     }
-                    pauseFrom(downloadId, entity.status, reason)
+                    pauseFrom(downloadId, entity.status, reason, token)
                 }
                 RequestedAction.CANCEL -> {
                     activeCalls.cancelAll(downloadId)
-                    finishCancelled(downloadId)
+                    finishCancelled(downloadId, token)
                 }
                 else -> Unit
             }
@@ -185,21 +196,22 @@ class DownloadEngine @Inject constructor(
         downloadId: Long,
         token: String,
         hostType: ExecutionHost,
-        leaseLost: AtomicBoolean = AtomicBoolean(false)
+        leaseLost: AtomicBoolean = AtomicBoolean(false),
+        leaseLostSignal: CompletableDeferred<Unit> = CompletableDeferred()
     ): Result {
         var entity = downloadDao.getById(downloadId) ?: return Result.SKIPPED
         val appSettings = settings.settings.first()
         nativeProxyController.configure(appSettings)
         peekCommand(entity)?.let { command ->
             when (command) {
-                RequestedAction.CANCEL -> { finishCancelled(downloadId); return Result.CANCELLED }
+                RequestedAction.CANCEL -> { finishCancelled(downloadId, token); return Result.CANCELLED }
                 RequestedAction.PAUSE -> {
                     val reason = if (entity.pauseReason == PauseReason.SCHEDULE_WINDOW) {
                         PauseReason.SCHEDULE_WINDOW
                     } else {
                         PauseReason.USER
                     }
-                    pauseFrom(downloadId, entity.status, reason)
+                    pauseFrom(downloadId, entity.status, reason, token)
                     return Result.PAUSED
                 }
                 RequestedAction.RETRY -> {
@@ -225,29 +237,32 @@ class DownloadEngine @Inject constructor(
             }
         }
 
-        val siteProfile = nativeProxyController.siteProfile(entity.host)
+        val initialTargetHost = entity.finalUrl?.let { CapabilityProber.parseHostAndPath(it).first.ifBlank { null } }
+            ?: entity.host
+        val initialSiteProfile = nativeProxyController.siteProfile(initialTargetHost)
+            ?: nativeProxyController.siteProfile(entity.host)
         val torrentTask = torrentDao.getByDownloadId(downloadId)
-        val profileWifiOnly = siteProfile?.wifiOnly == true
+        val profileWifiOnly = initialSiteProfile?.wifiOnly == true
         val effectiveWifiOnly = (if (torrentTask != null) {
             torrentTask.wifiOnlyOverride ?: (appSettings.wifiOnlyEnabled || appSettings.torrentWifiOnly)
         } else appSettings.wifiOnlyEnabled) || profileWifiOnly
 
         if (!connectivity.isAllowedByPolicy(effectiveWifiOnly)) {
-            pauseFrom(downloadId, entity.status, PauseReason.NETWORK)
+            pauseFrom(downloadId, entity.status, PauseReason.NETWORK, token)
             return Result.PAUSED
         }
         if (!entity.manualOverride && !smartScheduleController.isAllowedNow()) {
-            pauseFrom(downloadId, entity.status, PauseReason.SCHEDULE_WINDOW)
+            pauseFrom(downloadId, entity.status, PauseReason.SCHEDULE_WINDOW, token)
             return Result.PAUSED
         }
         dataQuotaManager.ensureInitialized()
         if (dataQuotaManager.isExceededForCurrentNetwork()) {
-            pauseFrom(downloadId, entity.status, PauseReason.QUOTA_EXCEEDED)
+            pauseFrom(downloadId, entity.status, PauseReason.QUOTA_EXCEEDED, token)
             logEvent(downloadId, EventLogWriter.EventType.QUOTA_DEFERRED)
             return Result.PAUSED
         }
         if (batteryGuard.belowThreshold.value) {
-            pauseFrom(downloadId, entity.status, PauseReason.BATTERY)
+            pauseFrom(downloadId, entity.status, PauseReason.BATTERY, token)
             return Result.PAUSED
         }
 
@@ -281,8 +296,28 @@ class DownloadEngine @Inject constructor(
         val batteryLow = AtomicBoolean(false)
         val stopSignal = CompletableDeferred<Unit>()
         val watcherScope = CoroutineScope(SupervisorJob() + dispatchers.io)
+        val leaseWatcher = watcherScope.launch {
+            leaseLostSignal.await()
+            stopRequested.set(true)
+            stopSignal.complete(Unit)
+            activeCalls.cancelForLease(downloadId, token)
+        }
         val watcher = watcherScope.launch {
             downloadDao.observeById(downloadId).collect { row ->
+                val foreignOwner = row != null &&
+                        !row.status.isTerminal &&
+                        row.ownerToken != token &&
+                        row.status != DownloadStatus.PAUSED &&
+                        row.requestedAction != RequestedAction.PAUSE &&
+                        row.requestedAction != RequestedAction.CANCEL
+                if (foreignOwner) {
+                    leaseLost.set(true)
+                    leaseLostSignal.complete(Unit)
+                    stopRequested.set(true)
+                    stopSignal.complete(Unit)
+                    activeCalls.cancelForLease(downloadId, token)
+                    return@collect
+                }
                 val shouldStop = leaseLost.get() ||
                         row == null ||
                         row.requestedAction == RequestedAction.PAUSE ||
@@ -292,7 +327,7 @@ class DownloadEngine @Inject constructor(
                 if (shouldStop) {
                     stopRequested.set(true)
                     stopSignal.complete(Unit)
-                    activeCalls.cancelAll(downloadId)
+                    activeCalls.cancelForLease(downloadId, token)
                 }
             }
         }
@@ -302,7 +337,7 @@ class DownloadEngine @Inject constructor(
                     quotaExceeded.set(true)
                     stopRequested.set(true)
                     stopSignal.complete(Unit)
-                    activeCalls.cancelAll(downloadId)
+                    activeCalls.cancelForLease(downloadId, token)
                 }
             }
         }
@@ -313,7 +348,7 @@ class DownloadEngine @Inject constructor(
                 scheduleClosed.set(true)
                 stopRequested.set(true)
                 stopSignal.complete(Unit)
-                activeCalls.cancelAll(downloadId)
+                activeCalls.cancelForLease(downloadId, token)
             }
         }
         val batteryWatcher = watcherScope.launch {
@@ -322,7 +357,7 @@ class DownloadEngine @Inject constructor(
                     batteryLow.set(true)
                     stopRequested.set(true)
                     stopSignal.complete(Unit)
-                    activeCalls.cancelAll(downloadId)
+                    activeCalls.cancelForLease(downloadId, token)
                     return@collect
                 }
             }
@@ -351,16 +386,17 @@ class DownloadEngine @Inject constructor(
                             Result.COMPLETED
                         }
                         TorrentTransferRunner.RunOutcome.Cancelled -> {
-                            finishCancelled(downloadId)
+                            finishCancelled(downloadId, token)
                             Result.CANCELLED
                         }
                         is TorrentTransferRunner.RunOutcome.Paused -> {
                             if (torrentOutcome.reason == PauseReason.NETWORK) {
-                                pauseFrom(downloadId, DownloadStatus.ACTIVE, PauseReason.NETWORK)
+                                pauseFrom(downloadId, DownloadStatus.ACTIVE, PauseReason.NETWORK, token)
                                 Result.PAUSED
                             } else {
                                 handlePauseCommand(
                                     downloadId = downloadId,
+                                    token = token,
                                     pausedByQuota = quotaExceeded.get() || torrentOutcome.reason == PauseReason.QUOTA_EXCEEDED,
                                     pausedBySchedule = scheduleClosed.get() || torrentOutcome.reason == PauseReason.SCHEDULE_WINDOW,
                                     pausedByBattery = batteryLow.get()
@@ -369,9 +405,9 @@ class DownloadEngine @Inject constructor(
                         }
                         is TorrentTransferRunner.RunOutcome.Failed -> {
                             if (stopRequested.get() || isStopPendingInDb(downloadId)) {
-                                handlePauseCommand(downloadId, quotaExceeded.get(), scheduleClosed.get(), batteryLow.get())
+                                handlePauseCommand(downloadId, token, quotaExceeded.get(), scheduleClosed.get(), batteryLow.get())
                             } else {
-                                fail(downloadId, torrentOutcome.error, entity.retryCount, appSettings)
+                                fail(downloadId, torrentOutcome.error, entity.retryCount, appSettings, token)
                                 Result.FAILED
                             }
                         }
@@ -385,9 +421,9 @@ class DownloadEngine @Inject constructor(
                 username = entity.proxyUsername,
                 passwordBlob = entity.proxyPasswordBlob
             )
-            val perLinkClient = nativeProxyController.clientFor(segmentedHttpClient, perLinkProxy)
+            val perLinkClient = nativeProxyController.clientFor(segmentedHttpClient, perLinkProxy, downloadId)
 
-            val isHlsStream = HlsPlaylistParser.isHlsUrl(entity.url, entity.mimeType) ||
+            var isHlsStream = HlsPlaylistParser.isHlsUrl(entity.url, entity.mimeType) ||
                     HlsPlaylistParser.isHlsUrl(entity.finalUrl, entity.mimeType) ||
                     hlsTransfer.stateFileFor(staging.stagingFile(downloadId)).exists()
             if (!isHlsStream && entity.finalUrl == null) {
@@ -395,7 +431,7 @@ class DownloadEngine @Inject constructor(
                 val probed = select<AppResult<DownloadEntity>?> {
                     probeDeferred.onAwait { it }
                     stopSignal.onAwait {
-                        activeCalls.cancelAll(downloadId)
+                        activeCalls.cancelForLease(downloadId, token)
                         probeDeferred.cancel()
                         null
                     }
@@ -403,7 +439,7 @@ class DownloadEngine @Inject constructor(
                 if (leaseLost.get()) return Result.LOST_LEASE
                 if (probed == null || stopRequested.get() || isStopPendingInDb(downloadId)) {
                     return withContext(NonCancellable) {
-                        handlePauseCommand(downloadId, quotaExceeded.get(), scheduleClosed.get(), batteryLow.get())
+                        handlePauseCommand(downloadId, token, quotaExceeded.get(), scheduleClosed.get(), batteryLow.get())
                     }
                 }
 
@@ -411,19 +447,23 @@ class DownloadEngine @Inject constructor(
                     is AppResult.Failure -> {
                         if (isStopPendingInDb(downloadId)) {
                             return withContext(NonCancellable) {
-                                handlePauseCommand(downloadId, quotaExceeded.get(), scheduleClosed.get(), batteryLow.get())
+                                handlePauseCommand(downloadId, token, quotaExceeded.get(), scheduleClosed.get(), batteryLow.get())
                             }
                         }
-                        fail(downloadId, probed.error, entity.retryCount, appSettings)
+                        fail(downloadId, probed.error, entity.retryCount, appSettings, token)
                         return Result.FAILED
                     }
                     is AppResult.Success -> entity = probed.value
                 }
 
+                isHlsStream = HlsPlaylistParser.isHlsUrl(entity.url, entity.mimeType) ||
+                        HlsPlaylistParser.isHlsUrl(entity.finalUrl, entity.mimeType) ||
+                        hlsTransfer.stateFileFor(staging.stagingFile(downloadId)).exists()
+
                 if (leaseLost.get()) return Result.LOST_LEASE
                 if (stopRequested.get() || isStopPendingInDb(downloadId)) {
                     return withContext(NonCancellable) {
-                        handlePauseCommand(downloadId, quotaExceeded.get(), scheduleClosed.get(), batteryLow.get())
+                        handlePauseCommand(downloadId, token, quotaExceeded.get(), scheduleClosed.get(), batteryLow.get())
                     }
                 }
                 when (val dup = duplicateResolver.check(entity)) {
@@ -435,74 +475,114 @@ class DownloadEngine @Inject constructor(
                         val shouldCancel = isExistingInFlight ||
                                 appSettings.duplicateFilePolicy == DuplicatePolicy.SKIP
                         if (shouldCancel) {
-                            staging.delete(downloadId)
-                            credentialStore.purge(downloadId)
-                            downloadDao.casToFailed(
-                                downloadId, DownloadStatus.CANCELLED,
-                                code = "duplicate", errorClass = ErrorClass.POLICY,
+                            val cancelled = downloadDao.casToFailedForLease(
+                                id = downloadId,
+                                token = token,
+                                to = DownloadStatus.CANCELLED,
+                                code = "duplicate",
+                                errorClass = ErrorClass.POLICY,
                                 finishedAt = System.currentTimeMillis(),
-                                retryCount = entity.retryCount, nextRetryAt = null
+                                retryCount = entity.retryCount,
+                                nextRetryAt = null
                             )
-                            logRaw(downloadId, "duplicate_of_${dup.existingId}", null, "duplicate")
-                            return Result.CANCELLED
+                            if (cancelled > 0) {
+                                staging.delete(downloadId)
+                                credentialStore.purge(downloadId)
+                                logRaw(downloadId, "duplicate_of_${dup.existingId}", null, "duplicate")
+                                return Result.CANCELLED
+                            }
+                            return Result.LOST_LEASE
                         }
                     }
                     DuplicateResolver.Verdict.Unique -> Unit
                 }
             }
-            val currentNet = connectivity.current()
-            val isVpnActive = currentNet.isVpnActive
-            val requestedConns = entity.connectionCount.coerceAtLeast(0)
-            val autoConnections = requestedConns == 0
-            val hostAutoCap = hostProfiles.autoConnectionCap(entity.host)
-            val effectiveAutoCap = if (isVpnActive) {
-                minOf(hostAutoCap, VPN_AUTO_MAX_CONNECTIONS)
-            } else {
-                hostAutoCap
+
+            var resolvedWifiOnly = effectiveWifiOnly
+            var isVpnActive = false
+            var desiredConns = 1
+            var maxConnectionsForDownload = 1
+            var canSegment = false
+            var effectivePerDownloadLimit = entity.speedLimitBytesPerSec
+
+            fun recomputeHostPolicy(preserveExistingSegments: Boolean) {
+                val resolvedTargetUrl = entity.finalUrl ?: entity.url
+                val effectiveHost = CapabilityProber.parseHostAndPath(resolvedTargetUrl).first.ifBlank { entity.host }
+                val effectiveSiteProfile = nativeProxyController.siteProfile(effectiveHost)
+                    ?: nativeProxyController.siteProfile(entity.host)
+                resolvedWifiOnly = effectiveWifiOnly || (effectiveSiteProfile?.wifiOnly == true)
+
+                val currentNet = connectivity.current()
+                isVpnActive = currentNet.isVpnActive
+                val requestedConns = entity.connectionCount.coerceAtLeast(0)
+                val autoConnections = requestedConns == 0
+                val hostAutoCap = hostProfiles.autoConnectionCap(effectiveHost)
+                val effectiveAutoCap = if (isVpnActive) {
+                    minOf(hostAutoCap, VPN_AUTO_MAX_CONNECTIONS)
+                } else {
+                    hostAutoCap
+                }
+                val initialRequest = if (autoConnections) {
+                    SegmentPlanner.autoInitialConnections(entity.totalBytes ?: 0L, effectiveAutoCap)
+                } else {
+                    requestedConns
+                }
+                val profileConnectionCap = effectiveSiteProfile?.maxConnections?.takeIf { it > 0 }
+                val hostCappedConns = minOf(
+                    hostProfiles.effectiveMaxConnections(effectiveHost, initialRequest),
+                    profileConnectionCap ?: NetworkModule.MAX_CONNECTIONS_PER_HOST
+                ).coerceAtLeast(1)
+                desiredConns = SegmentPlanner.desiredConnections(entity.totalBytes ?: 0L, hostCappedConns)
+                maxConnectionsForDownload = if (autoConnections) {
+                    minOf(effectiveAutoCap, profileConnectionCap ?: NetworkModule.MAX_CONNECTIONS_PER_HOST)
+                } else {
+                    desiredConns
+                }
+                val segmentableBase = !isHlsStream &&
+                        entity.supportsRange &&
+                        entity.validatorType.allowsSegmentation &&
+                        (entity.totalBytes ?: 0L) >= SegmentPlanner.MIN_SEGMENTABLE_TOTAL
+                canSegment = segmentableBase && (desiredConns > 1 || preserveExistingSegments)
+
+                val profileSpeedLimit = effectiveSiteProfile?.speedLimitBytesPerSecond ?: 0L
+                effectivePerDownloadLimit = when {
+                    entity.speedLimitBytesPerSec <= 0L -> profileSpeedLimit
+                    profileSpeedLimit <= 0L -> entity.speedLimitBytesPerSec
+                    else -> minOf(entity.speedLimitBytesPerSec, profileSpeedLimit)
+                }
             }
-            val initialRequest = if (autoConnections) {
-                SegmentPlanner.autoInitialConnections(entity.totalBytes ?: 0L, effectiveAutoCap)
-            } else {
-                requestedConns
+            recomputeHostPolicy(preserveExistingSegments = false)
+            if (!connectivity.isAllowedByPolicy(resolvedWifiOnly)) {
+                pauseFrom(downloadId, DownloadStatus.ACTIVE, PauseReason.NETWORK, token)
+                return Result.PAUSED
             }
-            val profileConnectionCap = nativeProxyController.siteProfile(entity.host)?.maxConnections?.takeIf { it > 0 }
-            val hostCappedConns = minOf(
-                hostProfiles.effectiveMaxConnections(entity.host, initialRequest),
-                profileConnectionCap ?: NetworkModule.MAX_CONNECTIONS_PER_HOST
-            ).coerceAtLeast(1)
-            val desiredConns = SegmentPlanner.desiredConnections(entity.totalBytes ?: 0L, hostCappedConns)
-            val maxConnectionsForDownload = if (autoConnections) {
-                minOf(effectiveAutoCap, profileConnectionCap ?: NetworkModule.MAX_CONNECTIONS_PER_HOST)
-            } else {
-                desiredConns
-            }
-            val canSegment = !isHlsStream &&
-                    entity.supportsRange &&
-                    entity.validatorType.allowsSegmentation &&
-                    (entity.totalBytes ?: 0L) >= SegmentPlanner.MIN_SEGMENTABLE_TOTAL &&
-                    desiredConns > 1
+
             var existingSegments = segmentDao.getForDownload(downloadId)
             if (!canSegment && existingSegments.isNotEmpty()) {
                 segmentDao.deleteForDownload(downloadId)
                 staging.delete(downloadId)
+                downloadDao.updateProgress(downloadId, 0L, token)
+                entity = entity.copy(downloadedBytes = 0L)
                 existingSegments = emptyList()
             }
 
+            val onDiskBytes = staging.existingBytes(downloadId)
             val existingBytes = if (existingSegments.isNotEmpty()) {
                 existingSegments.sumOf { (it.currentByte - it.startByte).coerceIn(0L, it.endByte - it.startByte + 1) }
             } else {
-                val onDisk = staging.existingBytes(downloadId)
                 val recorded = entity.downloadedBytes
-                if (recorded in 0..onDisk) recorded else minOf(onDisk, recorded).coerceAtLeast(0L)
+                if (recorded in 0..onDiskBytes) recorded else minOf(onDiskBytes, recorded).coerceAtLeast(0L)
             }
+            val alreadyStagedBytes = maxOf(existingBytes, onDiskBytes)
 
             val targetTree = entity.destinationTreeUri ?: appSettings.defaultDestinationTreeUri
-            if (spaceChecker.check(entity.totalBytes, targetTree, existingBytes) is StorageSpaceChecker.Verdict.Insufficient) {
+            if (spaceChecker.check(entity.totalBytes, targetTree, alreadyStagedBytes) is StorageSpaceChecker.Verdict.Insufficient) {
                 fail(
                     downloadId,
                     AppError(ErrorClass.STORAGE, "no_space", "Not enough free space for this download."),
                     entity.retryCount,
-                    appSettings
+                    appSettings,
+                    token
                 )
                 return Result.FAILED
             }
@@ -511,12 +591,6 @@ class DownloadEngine @Inject constructor(
             aggregator.register(downloadId, token, existingBytes, network)
             logEvent(downloadId, EventLogWriter.EventType.STARTED)
 
-            val profileSpeedLimit = nativeProxyController.siteProfile(entity.host)?.speedLimitBytesPerSecond ?: 0L
-            val effectivePerDownloadLimit = when {
-                entity.speedLimitBytesPerSec <= 0L -> profileSpeedLimit
-                profileSpeedLimit <= 0L -> entity.speedLimitBytesPerSec
-                else -> minOf(entity.speedLimitBytesPerSec, profileSpeedLimit)
-            }
             val perDownloadRate = TokenBucket(effectivePerDownloadLimit)
 
             val rate: suspend (Int) -> Unit = { bytes ->
@@ -524,43 +598,113 @@ class DownloadEngine @Inject constructor(
                     quotaExceeded.set(true)
                     stopRequested.set(true)
                     stopSignal.complete(Unit)
-                    activeCalls.cancelAll(downloadId)
+                    activeCalls.cancelForLease(downloadId, token)
                 } else {
-                    globalRate.bucket.acquire(bytes)
-                    perDownloadRate.acquire(bytes)
+                    val globalCap = globalRate.bucket.bytesPerSecond
+                    val localCap = perDownloadRate.bytesPerSecond
+                    if (globalCap > 0L && localCap > 0L) {
+                        val slice = (minOf(globalCap, localCap) / 4L).coerceIn(1L, Int.MAX_VALUE.toLong()).toInt()
+                        var left = bytes
+                        while (left > 0) {
+                            val chunk = minOf(left, slice)
+                            globalRate.bucket.acquire(chunk)
+                            perDownloadRate.acquire(chunk)
+                            left -= chunk
+                        }
+                    } else {
+                        globalRate.bucket.acquire(bytes)
+                        perDownloadRate.acquire(bytes)
+                    }
                 }
             }
             val isRateLimited: () -> Boolean = {
+                val conns = (if (canSegment) maxConnectionsForDownload else 1).coerceAtLeast(1).toLong()
+                val activeDownloads = aggregator.activeCount().coerceAtLeast(1).toLong()
                 val globalCap = globalRate.bucket.bytesPerSecond
-                (globalCap in 1L..32_767L) || (effectivePerDownloadLimit in 1L..32_767L)
+                val localCap = perDownloadRate.bytesPerSecond
+                val globalTight = globalCap > 0L && (globalCap / (conns * activeDownloads)) < 32_768L
+                val localTight = localCap > 0L && (localCap / conns) < 32_768L
+                globalTight || localTight
             }
             val hlsClientOverride = if (PerLinkProxyMode.fromRaw(entity.proxyMode) == PerLinkProxyMode.DEFAULT) {
                 null
             } else {
                 perLinkClient
             }
-            val outcome = when {
-                isHlsStream -> runHls(entity, stopRequested, stopSignal, watcherScope, rate, hlsClientOverride)
-                canSegment -> runSegmented(
+
+            var urlRefreshAttempted = false
+            var outcome: TransferOutcome
+            while (true) {
+                val progressBeforeAttempt = if (!isHlsStream) currentTransferredBytes(downloadId) else 0L
+                outcome = when {
+                    isHlsStream -> runHls(entity, stopRequested, stopSignal, watcherScope, rate, token, hlsClientOverride)
+                    canSegment -> runSegmented(
+                        entity = entity,
+                        desiredConnections = desiredConns,
+                        maxConnections = maxConnectionsForDownload,
+                        stopRequested = stopRequested,
+                        stopSignal = stopSignal,
+                        transferScope = watcherScope,
+                        rate = rate,
+                        token = token,
+                        clientOverride = perLinkClient,
+                        isRateLimited = isRateLimited,
+                        isVpnActive = isVpnActive
+                    )
+                    else -> runSingleWithRestart(
+                        entity = entity,
+                        stopRequested = stopRequested,
+                        stopSignal = stopSignal,
+                        transferScope = watcherScope,
+                        rate = rate,
+                        token = token,
+                        clientOverride = perLinkClient,
+                        isRateLimited = isRateLimited,
+                        isVpnActive = isVpnActive
+                    )
+                }
+
+                val failedStatus = (outcome as? TransferOutcome.Failed)?.error?.httpStatus
+                if (!isHlsStream && failedStatus != null && currentTransferredBytes(downloadId) > progressBeforeAttempt) {
+                    urlRefreshAttempted = false
+                }
+                val canRefreshExpiredUrl = !urlRefreshAttempted &&
+                        !isHlsStream &&
+                        failedStatus in setOf(401, 403, 410) &&
+                        !entity.finalUrl.isNullOrBlank() &&
+                        entity.finalUrl != entity.url &&
+                        !stopRequested.get() &&
+                        !leaseLost.get() &&
+                        !isStopPendingInDb(downloadId)
+                if (!canRefreshExpiredUrl) break
+
+                urlRefreshAttempted = true
+                val hasExistingSegments = segmentDao.getForDownload(downloadId).isNotEmpty()
+                val refreshed = tryRefreshExpiredFinalUrl(
                     entity = entity,
-                    desiredConnections = desiredConns,
-                    maxConnections = maxConnectionsForDownload,
-                    stopRequested = stopRequested,
+                    perLinkClient = perLinkClient,
                     stopSignal = stopSignal,
-                    transferScope = watcherScope,
-                    rate = rate,
-                    clientOverride = perLinkClient,
-                    isRateLimited = isRateLimited,
-                    isVpnActive = isVpnActive
+                    watcherScope = watcherScope,
+                    hasExistingSegments = hasExistingSegments,
+                    token = token
                 )
-                else -> runSingleWithRestart(
-                    entity = entity,
-                    stopRequested = stopRequested,
-                    stopSignal = stopSignal,
-                    transferScope = watcherScope,
-                    rate = rate,
-                    clientOverride = perLinkClient
-                )
+                if (leaseLost.get()) return Result.LOST_LEASE
+                if (stopRequested.get() || isStopPendingInDb(downloadId)) {
+                    outcome = TransferOutcome.Paused
+                    break
+                }
+                if (refreshed == null) break
+                entity = refreshed
+                val hadSingleProgress = !hasExistingSegments && staging.existingBytes(downloadId) > 0L
+                recomputeHostPolicy(preserveExistingSegments = hasExistingSegments)
+                if (hadSingleProgress) {
+                    canSegment = false
+                }
+                perDownloadRate.bytesPerSecond = effectivePerDownloadLimit
+                if (!connectivity.isAllowedByPolicy(resolvedWifiOnly)) {
+                    pauseFrom(downloadId, DownloadStatus.ACTIVE, PauseReason.NETWORK, token)
+                    return Result.PAUSED
+                }
             }
 
             if (leaseLost.get()) {
@@ -577,28 +721,39 @@ class DownloadEngine @Inject constructor(
                 }
                 if (stopRequested.get() || isStopPendingInDb(downloadId)) {
                     return withContext(NonCancellable) {
-                        handlePauseCommand(downloadId, quotaExceeded.get(), scheduleClosed.get(), batteryLow.get())
+                        handlePauseCommand(downloadId, token, quotaExceeded.get(), scheduleClosed.get(), batteryLow.get())
                     }
                 }
             }
+            val callerJob = coroutineContext[Job]
             return withContext(NonCancellable) {
                 when (outcome) {
                     is TransferOutcome.Completed -> {
                         recordActiveDurationOnce()
-                        finishVerifyAndPublish(downloadId, token, appSettings)
+                        finishVerifyAndPublish(
+                            downloadId = downloadId,
+                            token = token,
+                            appSettings = appSettings,
+                            stopRequested = stopRequested,
+                            leaseLost = leaseLost,
+                            quotaExceeded = quotaExceeded,
+                            scheduleClosed = scheduleClosed,
+                            batteryLow = batteryLow,
+                            callerJob = callerJob
+                        )
                     }
                     is TransferOutcome.Restarted -> Result.FAILED
-                    is TransferOutcome.Paused -> handlePauseCommand(downloadId, quotaExceeded.get(), scheduleClosed.get(), batteryLow.get())
+                    is TransferOutcome.Paused -> handlePauseCommand(downloadId, token, quotaExceeded.get(), scheduleClosed.get(), batteryLow.get())
                     is TransferOutcome.Failed -> {
                         if (stopRequested.get() || isStopPendingInDb(downloadId)) {
-                            handlePauseCommand(downloadId, quotaExceeded.get(), scheduleClosed.get(), batteryLow.get())
+                            handlePauseCommand(downloadId, token, quotaExceeded.get(), scheduleClosed.get(), batteryLow.get())
                         } else if (outcome.error.errorClass == ErrorClass.TRANSIENT &&
-                            !connectivity.isAllowedByPolicy(effectiveWifiOnly)
+                            !connectivity.isAllowedByPolicy(resolvedWifiOnly)
                         ) {
-                            pauseFrom(downloadId, DownloadStatus.ACTIVE, PauseReason.NETWORK)
+                            pauseFrom(downloadId, DownloadStatus.ACTIVE, PauseReason.NETWORK, token)
                             Result.PAUSED
                         } else {
-                            fail(downloadId, outcome.error, entity.retryCount, appSettings)
+                            fail(downloadId, outcome.error, entity.retryCount, appSettings, token)
                             Result.FAILED
                         }
                     }
@@ -609,13 +764,84 @@ class DownloadEngine @Inject constructor(
             scheduleWatcher.cancel()
             quotaWatcher.cancel()
             watcher.cancel()
+            leaseWatcher.cancel()
             watcherScope.cancel()
-            activeCalls.cancelAll(downloadId)
+            activeCalls.cancelForLease(downloadId, token)
+            if (!leaseLost.get()) {
+                nativeProxyController.releasePerLinkProxy(downloadId)
+            }
             withContext(NonCancellable) {
                 recordActiveDurationOnce()
                 dataQuotaManager.flushNow()
             }
         }
+    }
+
+    private suspend fun currentTransferredBytes(downloadId: Long): Long {
+        val segments = segmentDao.getForDownload(downloadId)
+        return if (segments.isNotEmpty()) {
+            segments.sumOf { (it.currentByte - it.startByte).coerceIn(0L, it.endByte - it.startByte + 1) }
+        } else {
+            staging.existingBytes(downloadId)
+        }
+    }
+    private suspend fun tryRefreshExpiredFinalUrl(
+        entity: DownloadEntity,
+        perLinkClient: OkHttpClient,
+        stopSignal: CompletableDeferred<Unit>,
+        watcherScope: CoroutineScope,
+        hasExistingSegments: Boolean,
+        token: String
+    ): DownloadEntity? {
+        val headers = buildHeaders(entity.id, entity.url)
+        val probeDeferred = watcherScope.async {
+            prober.probe(entity.url, entity.allowInsecureHttp, headers, entity.id, perLinkClient)
+        }
+        val probed = select<AppResult<com.udm.network.ProbeMetadata>?> {
+            probeDeferred.onAwait { it }
+            stopSignal.onAwait {
+                activeCalls.cancelForLease(entity.id, token)
+                probeDeferred.cancel()
+                null
+            }
+        } ?: return null
+
+        val meta = (probed as? AppResult.Success)?.value ?: return null
+        if (meta.finalUrl == entity.finalUrl) return null
+        if (entity.totalBytes != null && meta.totalBytes != null && meta.totalBytes != entity.totalBytes) {
+            return null
+        }
+        if (hasExistingSegments && !meta.supportsRange) return null
+
+        val oldETag = entity.eTag?.trim()?.takeIf { it.isNotEmpty() }
+        val newETag = meta.eTag?.trim()?.takeIf { it.isNotEmpty() }
+        val bothStrong = oldETag != null && newETag != null &&
+                !oldETag.startsWith("W/", ignoreCase = true) &&
+                !newETag.startsWith("W/", ignoreCase = true)
+        if (bothStrong && oldETag != newETag) return null
+        if (!bothStrong) {
+            val oldLastMod = entity.lastModified?.trim()?.takeIf { it.isNotEmpty() }
+            val newLastMod = meta.lastModified?.trim()?.takeIf { it.isNotEmpty() }
+            if (oldLastMod != null && newLastMod != null && oldLastMod != newLastMod) {
+                return null
+            }
+        }
+
+        downloadDao.applyProbeResult(
+            id = entity.id,
+            totalBytes = entity.totalBytes ?: meta.totalBytes,
+            mimeType = entity.mimeType ?: meta.mimeType,
+            fileName = entity.fileName,
+            finalUrl = meta.finalUrl,
+            supportsRange = if (hasExistingSegments) true else meta.supportsRange,
+            validatorType = if (entity.validatorType != ValidatorType.NONE) entity.validatorType else meta.validatorType,
+            eTag = entity.eTag ?: meta.eTag,
+            lastModified = entity.lastModified ?: meta.lastModified,
+            normalizedKey = entity.normalizedKey ?: meta.normalizedKey(entity.host, entity.path),
+            category = entity.category
+        )
+        RedactingLogger.w(TAG, "Refreshed expired finalUrl for download ${entity.id}")
+        return downloadDao.getById(entity.id)
     }
 
     private suspend fun isStopPendingInDb(downloadId: Long): Boolean {
@@ -625,6 +851,7 @@ class DownloadEngine @Inject constructor(
                 latest.requestedAction == RequestedAction.PAUSE ||
                 latest.requestedAction == RequestedAction.CANCEL
     }
+
     private suspend fun runSegmented(
         entity: DownloadEntity,
         desiredConnections: Int,
@@ -633,6 +860,7 @@ class DownloadEngine @Inject constructor(
         stopSignal: CompletableDeferred<Unit>,
         transferScope: CoroutineScope,
         rate: suspend (Int) -> Unit,
+        token: String? = null,
         clientOverride: OkHttpClient? = null,
         isRateLimited: () -> Boolean = { false },
         isVpnActive: Boolean = false
@@ -645,10 +873,14 @@ class DownloadEngine @Inject constructor(
         }
 
         var segments = segmentDao.getForDownload(entity.id)
-        if (segments.isNotEmpty() && !SegmentPlanner.isContiguousCover(segments, total)) {
-            RedactingLogger.w(TAG, "Stored segments do not cover ${entity.id}; replanning")
+        val missingStagingWithProgress = segments.any { it.currentByte > it.startByte } &&
+                staging.existingBytes(entity.id) == 0L
+        if (segments.isNotEmpty() && (!SegmentPlanner.isContiguousCover(segments, total) || missingStagingWithProgress)) {
+            RedactingLogger.w(TAG, "Stored segments invalid or staging missing for ${entity.id}; replanning")
             segmentDao.deleteForDownload(entity.id)
             staging.delete(entity.id)
+            aggregator.resetProgress(entity.id, 0L)
+            token?.let { downloadDao.updateProgress(entity.id, 0L, it) }
             segments = emptyList()
         }
         if (segments.isEmpty()) {
@@ -658,11 +890,13 @@ class DownloadEngine @Inject constructor(
         }
 
         val targetUrl = entity.finalUrl ?: entity.url
+        val effectiveHost = CapabilityProber.parseHostAndPath(targetUrl).first.ifBlank { entity.host }
         val headers = buildHeaders(entity.id, targetUrl)
         val config = SegmentedTransfer.Config(
             downloadId = entity.id,
             url = targetUrl,
-            host = entity.host,
+            host = effectiveHost,
+            originHost = entity.host,
             allowInsecureHttp = entity.allowInsecureHttp,
             ifRangeValidator = ifRangeValidator,
             expectedETag = entity.eTag,
@@ -689,7 +923,7 @@ class DownloadEngine @Inject constructor(
         val result = select<SegmentedTransfer.Outcome> {
             transferDeferred.onAwait { it }
             stopSignal.onAwait {
-                activeCalls.cancelAll(entity.id)
+                if (token != null) activeCalls.cancelForLease(entity.id, token) else activeCalls.cancelAll(entity.id)
                 transferDeferred.cancel()
                 withTimeoutOrNull(1_500L) { transferDeferred.join() }
                 SegmentedTransfer.Outcome.Stopped
@@ -705,9 +939,20 @@ class DownloadEngine @Inject constructor(
                 segmentDao.deleteForDownload(entity.id)
                 staging.delete(entity.id)
                 downloadDao.markUnsegmentable(entity.id)
-                aggregator.reportAbsolute(entity.id, 0L)
+                aggregator.resetProgress(entity.id, 0L)
+                token?.let { downloadDao.updateProgress(entity.id, 0L, it) }
                 val updated = downloadDao.getById(entity.id) ?: return TransferOutcome.Paused
-                runSingleWithRestart(updated, stopRequested, stopSignal, transferScope, rate, clientOverride)
+                runSingleWithRestart(
+                    entity = updated.copy(downloadedBytes = 0L),
+                    stopRequested = stopRequested,
+                    stopSignal = stopSignal,
+                    transferScope = transferScope,
+                    rate = rate,
+                    token = token,
+                    clientOverride = clientOverride,
+                    isRateLimited = isRateLimited,
+                    isVpnActive = isVpnActive
+                )
             }
         }
     }
@@ -718,16 +963,44 @@ class DownloadEngine @Inject constructor(
         stopSignal: CompletableDeferred<Unit>,
         transferScope: CoroutineScope,
         rate: suspend (Int) -> Unit,
-        clientOverride: OkHttpClient? = null
+        token: String? = null,
+        clientOverride: OkHttpClient? = null,
+        isRateLimited: () -> Boolean = { false },
+        isVpnActive: Boolean = false
     ): TransferOutcome {
-        var result = runSingle(entity, stopRequested, stopSignal, transferScope, rate, clientOverride)
+        var result = runSingle(
+            entity = entity,
+            stopRequested = stopRequested,
+            stopSignal = stopSignal,
+            transferScope = transferScope,
+            rate = rate,
+            token = token,
+            clientOverride = clientOverride,
+            isRateLimited = isRateLimited,
+            isVpnActive = isVpnActive
+        )
         if (result is TransferOutcome.Restarted) {
             logEvent(entity.id, EventLogWriter.EventType.RESTARTED)
             segmentDao.deleteForDownload(entity.id)
             staging.delete(entity.id)
-            aggregator.reportAbsolute(entity.id, 0L)
+            aggregator.resetProgress(entity.id, 0L)
+            token?.let { downloadDao.updateProgress(entity.id, 0L, it) }
             val fresh = downloadDao.getById(entity.id) ?: entity.copy(downloadedBytes = 0L)
-            result = runSingle(fresh.copy(downloadedBytes = 0L), stopRequested, stopSignal, transferScope, rate, clientOverride)
+            val retryEntity = fresh.copy(
+                downloadedBytes = 0L,
+                supportsRange = false
+            )
+            result = runSingle(
+                entity = retryEntity,
+                stopRequested = stopRequested,
+                stopSignal = stopSignal,
+                transferScope = transferScope,
+                rate = rate,
+                token = token,
+                clientOverride = clientOverride,
+                isRateLimited = isRateLimited,
+                isVpnActive = isVpnActive
+            )
             if (result is TransferOutcome.Restarted) {
                 result = TransferOutcome.Failed(
                     AppError(ErrorClass.TRANSIENT, "unstable_resource", "File keeps changing on server.")
@@ -743,7 +1016,10 @@ class DownloadEngine @Inject constructor(
         stopSignal: CompletableDeferred<Unit>,
         transferScope: CoroutineScope,
         rate: suspend (Int) -> Unit,
-        clientOverride: OkHttpClient? = null
+        token: String? = null,
+        clientOverride: OkHttpClient? = null,
+        isRateLimited: () -> Boolean = { false },
+        isVpnActive: Boolean = false
     ): TransferOutcome {
         val onDisk = staging.existingBytes(entity.id)
         val recorded = entity.downloadedBytes
@@ -762,7 +1038,10 @@ class DownloadEngine @Inject constructor(
             allowInsecureHttp = entity.allowInsecureHttp,
             validator = entity.eTag ?: entity.lastModified,
             supportsRange = entity.supportsRange,
-            extraHeaders = headers
+            extraHeaders = headers,
+            expectedETag = entity.eTag,
+            expectedLastModified = entity.lastModified,
+            isVpnActive = isVpnActive
         )
 
         return try {
@@ -775,14 +1054,15 @@ class DownloadEngine @Inject constructor(
                     shouldContinue = { !stopRequested.get() },
                     onBytes = { absBytes -> aggregator.reportAbsolute(entity.id, absBytes) },
                     rafMutex = rafMutex,
-                    clientOverride = clientOverride
+                    clientOverride = clientOverride,
+                    isRateLimited = isRateLimited
                 )
             }
 
             select {
                 transferDeferred.onAwait { it }
                 stopSignal.onAwait {
-                    activeCalls.cancelAll(entity.id)
+                    if (token != null) activeCalls.cancelForLease(entity.id, token) else activeCalls.cancelAll(entity.id)
                     transferDeferred.cancel()
                     withTimeoutOrNull(1_500L) { transferDeferred.join() }
                     TransferOutcome.Paused
@@ -798,12 +1078,14 @@ class DownloadEngine @Inject constructor(
             }
         }
     }
+
     private suspend fun runHls(
         entity: DownloadEntity,
         stopRequested: AtomicBoolean,
         stopSignal: CompletableDeferred<Unit>,
         transferScope: CoroutineScope,
         rate: suspend (Int) -> Unit,
+        token: String? = null,
         clientOverride: OkHttpClient? = null
     ): TransferOutcome {
         val targetUrl = entity.finalUrl ?: entity.url
@@ -884,17 +1166,17 @@ class DownloadEngine @Inject constructor(
                 }
             )
         }
-
         return select {
             transferDeferred.onAwait { it }
             stopSignal.onAwait {
-                activeCalls.cancelAll(entity.id)
+                if (token != null) activeCalls.cancelForLease(entity.id, token) else activeCalls.cancelAll(entity.id)
                 transferDeferred.cancel()
                 withTimeoutOrNull(1_500L) { transferDeferred.join() }
                 TransferOutcome.Paused
             }
         }
     }
+
     private suspend fun remuxCompletedHlsTs(downloadId: Long, shouldContinue: () -> Boolean) {
         val entity = downloadDao.getById(downloadId) ?: return
         val isTransportStream = entity.mimeType?.substringBefore(';')?.equals("video/mp2t", ignoreCase = true) == true ||
@@ -951,12 +1233,32 @@ class DownloadEngine @Inject constructor(
             runCatching { backup.delete() }
         }
     }
-    private suspend fun finishVerifyAndPublish(downloadId: Long, token: String, appSettings: AppSettings): Result {
+    private suspend fun finishVerifyAndPublish(
+        downloadId: Long,
+        token: String,
+        appSettings: AppSettings,
+        stopRequested: AtomicBoolean = AtomicBoolean(false),
+        leaseLost: AtomicBoolean = AtomicBoolean(false),
+        quotaExceeded: AtomicBoolean = AtomicBoolean(false),
+        scheduleClosed: AtomicBoolean = AtomicBoolean(false),
+        batteryLow: AtomicBoolean = AtomicBoolean(false),
+        callerJob: Job? = null
+    ): Result {
+        if (leaseLost.get()) return Result.LOST_LEASE
+        val preEntity = downloadDao.getById(downloadId) ?: return Result.SKIPPED
+        if (preEntity.ownerToken != null && preEntity.ownerToken != token) {
+            leaseLost.set(true)
+            return Result.LOST_LEASE
+        }
         aggregator.finalizeAndRemove(downloadId)
 
         val entity = downloadDao.getById(downloadId) ?: return Result.SKIPPED
+        if (entity.ownerToken != null && entity.ownerToken != token) {
+            leaseLost.set(true)
+            return Result.LOST_LEASE
+        }
         if (entity.requestedAction == RequestedAction.CANCEL || entity.status == DownloadStatus.CANCELLED) {
-            finishCancelled(downloadId)
+            finishCancelled(downloadId, token)
             return Result.CANCELLED
         }
 
@@ -964,11 +1266,14 @@ class DownloadEngine @Inject constructor(
 
         if (entity.totalBytes != null && stagingFile.length() != entity.totalBytes) {
             segmentDao.deleteForDownload(downloadId)
+            staging.delete(downloadId)
+            downloadDao.updateProgress(downloadId, 0L, token)
             fail(
                 downloadId,
                 AppError(ErrorClass.TRANSIENT, "size_mismatch", "Downloaded file size mismatch."),
                 entity.retryCount,
-                appSettings
+                appSettings,
+                token
             )
             return Result.FAILED
         }
@@ -981,7 +1286,12 @@ class DownloadEngine @Inject constructor(
                 now = System.currentTimeMillis()
             ) == 0
         ) {
-            return handlePauseCommand(downloadId)
+            val currentOwner = downloadDao.getById(downloadId)?.ownerToken
+            if (leaseLost.get() || (currentOwner != null && currentOwner != token)) {
+                leaseLost.set(true)
+                return Result.LOST_LEASE
+            }
+            return handlePauseCommand(downloadId, token, quotaExceeded.get(), scheduleClosed.get(), batteryLow.get())
         }
         var taggedTempFile: File? = null
         if (entity.expectedSha256.isNullOrBlank()) {
@@ -998,18 +1308,34 @@ class DownloadEngine @Inject constructor(
             }
         }
         val publishSourceFile = taggedTempFile ?: stagingFile
+        val publishShouldContinue: () -> Boolean = {
+            !stopRequested.get() && !leaseLost.get() && (callerJob?.isActive != false)
+        }
         try {
             val expectedHash = entity.expectedSha256?.trim()?.takeIf { it.isNotEmpty() }
             val computedHash = if (expectedHash != null) {
-                val actual = runCatching { verifier.hash(stagingFile) }.getOrNull()
+                val actual = runCatching { verifier.hashOrNull(stagingFile, publishShouldContinue) }.getOrNull()
+                if (!publishShouldContinue()) {
+                    return if (leaseLost.get()) {
+                        Result.LOST_LEASE
+                    } else {
+                        handlePauseCommand(downloadId, token, quotaExceeded.get(), scheduleClosed.get(), batteryLow.get())
+                    }
+                }
                 if (actual == null || !actual.equals(expectedHash, ignoreCase = true)) {
                     logEvent(downloadId, EventLogWriter.EventType.VERIFIED_FAIL)
+                    val latestOwner = downloadDao.getById(downloadId)?.ownerToken
+                    if (latestOwner != null && latestOwner != token) {
+                        leaseLost.set(true)
+                        return Result.LOST_LEASE
+                    }
                     segmentDao.deleteForDownload(downloadId)
                     fail(
                         downloadId,
                         AppError(ErrorClass.PERMANENT, "hash_mismatch", "SHA-256 integrity check failed."),
                         entity.retryCount,
-                        appSettings
+                        appSettings,
+                        token
                     )
                     staging.delete(downloadId)
                     return Result.FAILED
@@ -1019,11 +1345,20 @@ class DownloadEngine @Inject constructor(
             } else {
                 null
             }
+            if (leaseLost.get()) return Result.LOST_LEASE
+            if (!publishShouldContinue() || isStopPendingInDb(downloadId)) {
+                return handlePauseCommand(downloadId, token, quotaExceeded.get(), scheduleClosed.get(), batteryLow.get())
+            }
+
             val treeUri = entity.destinationTreeUri ?: appSettings.defaultDestinationTreeUri
             if (treeUri == null) {
                 val latest = downloadDao.getById(downloadId)
+                if (latest != null && latest.ownerToken != null && latest.ownerToken != token) {
+                    leaseLost.set(true)
+                    return Result.LOST_LEASE
+                }
                 if (latest == null || latest.requestedAction == RequestedAction.CANCEL || latest.status == DownloadStatus.CANCELLED) {
-                    finishCancelled(downloadId)
+                    finishCancelled(downloadId, token)
                     return Result.CANCELLED
                 }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -1036,9 +1371,14 @@ class DownloadEngine @Inject constructor(
                             now = System.currentTimeMillis()
                         ) == 0
                     ) {
-                        return handlePauseCommand(downloadId)
+                        val currentOwner = downloadDao.getById(downloadId)?.ownerToken
+                        if (leaseLost.get() || (currentOwner != null && currentOwner != token)) {
+                            leaseLost.set(true)
+                            return Result.LOST_LEASE
+                        }
+                        return handlePauseCommand(downloadId, token, quotaExceeded.get(), scheduleClosed.get(), batteryLow.get())
                     }
-                    downloadDao.updateFinalization(downloadId, FinalizationState.PUBLISHING, null, null)
+                    downloadDao.updateFinalizationForLease(downloadId, token, FinalizationState.PUBLISHING, null, null)
                     return try {
                         val published = publisher.publishToPublicDownloads(
                             stagingFile = publishSourceFile,
@@ -1048,25 +1388,47 @@ class DownloadEngine @Inject constructor(
                             category = entity.category,
                             folderRoutingEnabled = appSettings.folderRoutingEnabled,
                             onTargetCreated = { createdUri ->
-                                downloadDao.updateFinalization(downloadId, FinalizationState.PUBLISHING, createdUri, null)
+                                downloadDao.updateFinalizationForLease(downloadId, token, FinalizationState.PUBLISHING, createdUri, null)
                             },
                             onProgress = { copied, total ->
                                 if (total > 0L) {
                                     aggregator.reportPublishProgress(downloadId, copied.toFloat() / total.toFloat())
                                 }
-                            }
+                            },
+                            shouldContinue = publishShouldContinue
                         )
                         when (published) {
                             is AppResult.Success -> {
-                                staging.delete(downloadId)
-                                credentialStore.purge(downloadId)
-                                markComplete(downloadId, published.value, computedHash)
-                                Result.COMPLETED
+                                val completed = markComplete(downloadId, token, published.value, computedHash)
+                                if (completed) {
+                                    staging.delete(downloadId)
+                                    credentialStore.purge(downloadId)
+                                    Result.COMPLETED
+                                } else {
+                                    publisher.cleanupInterrupted(published.value)
+                                    downloadDao.updateFinalizationForLease(downloadId, token, FinalizationState.STAGED, null, null)
+                                    val currentOwner = downloadDao.getById(downloadId)?.ownerToken
+                                    if (leaseLost.get() || (currentOwner != null && currentOwner != token)) {
+                                        leaseLost.set(true)
+                                        Result.LOST_LEASE
+                                    } else {
+                                        handlePauseCommand(downloadId, token, quotaExceeded.get(), scheduleClosed.get(), batteryLow.get())
+                                    }
+                                }
                             }
                             is AppResult.Failure -> {
-                                downloadDao.updateFinalization(downloadId, FinalizationState.STAGED, null, null)
-                                fail(downloadId, published.error, entity.retryCount, appSettings)
-                                Result.FAILED
+                                downloadDao.updateFinalizationForLease(downloadId, token, FinalizationState.STAGED, null, null)
+                                when {
+                                    leaseLost.get() -> Result.LOST_LEASE
+                                    published.error.code == "publish_aborted" ||
+                                            !publishShouldContinue() ||
+                                            isStopPendingInDb(downloadId) ->
+                                        handlePauseCommand(downloadId, token, quotaExceeded.get(), scheduleClosed.get(), batteryLow.get())
+                                    else -> {
+                                        fail(downloadId, published.error, entity.retryCount, appSettings, token)
+                                        Result.FAILED
+                                    }
+                                }
                             }
                         }
                     } finally {
@@ -1075,28 +1437,49 @@ class DownloadEngine @Inject constructor(
                 }
                 val finalPrivateUri = if (appSettings.folderRoutingEnabled) {
                     when (val moved = publishToPrivateStorage(publishSourceFile, entity, appSettings)) {
-                        is AppResult.Success -> {
-                            if (publishSourceFile != stagingFile) {
-                                staging.delete(downloadId)
-                            }
-                            moved.value.toURIString()
-                        }
+                        is AppResult.Success -> moved.value.toURIString()
                         is AppResult.Failure -> {
-                            fail(downloadId, moved.error, entity.retryCount, appSettings)
+                            fail(downloadId, moved.error, entity.retryCount, appSettings, token)
                             return Result.FAILED
                         }
                     }
                 } else {
-                    if (taggedTempFile != null && taggedTempFile.exists()) {
-                        if (!(stagingFile.delete() && taggedTempFile.renameTo(stagingFile))) {
-                            runCatching { taggedTempFile.copyTo(stagingFile, overwrite = true) }
+                    if (taggedTempFile != null && taggedTempFile.exists() && taggedTempFile.length() > 0L) {
+                        val expectedLen = taggedTempFile.length()
+                        val backup = File(stagingFile.parentFile, "${stagingFile.name}.tag-backup")
+                        runCatching { backup.delete() }
+                        val movedToBackup = !stagingFile.exists() || stagingFile.renameTo(backup)
+                        if (movedToBackup) {
+                            val replaced = taggedTempFile.renameTo(stagingFile) || runCatching {
+                                taggedTempFile.copyTo(stagingFile, overwrite = true)
+                                stagingFile.exists() && stagingFile.length() == expectedLen
+                            }.getOrDefault(false)
+                            if (replaced) {
+                                runCatching { backup.delete() }
+                            } else {
+                                runCatching { stagingFile.delete() }
+                                if (backup.exists()) {
+                                    runCatching { backup.renameTo(stagingFile) }
+                                }
+                            }
                         }
                     }
                     stagingFile.toURIString()
                 }
-                credentialStore.purge(downloadId)
-                markComplete(downloadId, finalPrivateUri, computedHash)
-                return Result.COMPLETED
+                val completed = markComplete(downloadId, token, finalPrivateUri, computedHash)
+                if (completed) {
+                    if (appSettings.folderRoutingEnabled && publishSourceFile != stagingFile) {
+                        staging.delete(downloadId)
+                    }
+                    credentialStore.purge(downloadId)
+                    return Result.COMPLETED
+                }
+                val currentOwner = downloadDao.getById(downloadId)?.ownerToken
+                if (leaseLost.get() || (currentOwner != null && currentOwner != token)) {
+                    leaseLost.set(true)
+                    return Result.LOST_LEASE
+                }
+                return handlePauseCommand(downloadId, token, quotaExceeded.get(), scheduleClosed.get(), batteryLow.get())
             }
             if (downloadDao.casActiveStage(
                     id = downloadId,
@@ -1107,7 +1490,12 @@ class DownloadEngine @Inject constructor(
                     now = System.currentTimeMillis()
                 ) == 0
             ) {
-                return handlePauseCommand(downloadId)
+                val currentOwner = downloadDao.getById(downloadId)?.ownerToken
+                if (leaseLost.get() || (currentOwner != null && currentOwner != token)) {
+                    leaseLost.set(true)
+                    return Result.LOST_LEASE
+                }
+                return handlePauseCommand(downloadId, token, quotaExceeded.get(), scheduleClosed.get(), batteryLow.get())
             }
 
             val reserve = publisher.reserve(
@@ -1119,21 +1507,28 @@ class DownloadEngine @Inject constructor(
                 folderRoutingEnabled = appSettings.folderRoutingEnabled
             )
             if (reserve is AppResult.Failure) {
-                fail(downloadId, reserve.error, entity.retryCount, appSettings)
+                fail(downloadId, reserve.error, entity.retryCount, appSettings, token)
                 return Result.FAILED
             }
             val plan = (reserve as AppResult.Success).value
-            downloadDao.updateFinalization(downloadId, FinalizationState.PUBLISHING, plan.targetUri, plan.tempName)
+            downloadDao.updateFinalizationForLease(downloadId, token, FinalizationState.PUBLISHING, plan.targetUri, plan.tempName)
 
             val preCommit = downloadDao.getById(downloadId)
             if (preCommit == null ||
+                preCommit.ownerToken != token ||
                 preCommit.status != DownloadStatus.PUBLISHING ||
                 preCommit.requestedAction == RequestedAction.CANCEL ||
-                preCommit.requestedAction == RequestedAction.PAUSE
+                preCommit.requestedAction == RequestedAction.PAUSE ||
+                !publishShouldContinue()
             ) {
                 publisher.cleanupInterrupted(plan.targetUri)
-                downloadDao.updateFinalization(downloadId, FinalizationState.STAGED, null, null)
-                return handlePauseCommand(downloadId)
+                downloadDao.updateFinalizationForLease(downloadId, token, FinalizationState.STAGED, null, null)
+                return if (leaseLost.get() || (preCommit != null && preCommit.ownerToken != null && preCommit.ownerToken != token)) {
+                    leaseLost.set(true)
+                    Result.LOST_LEASE
+                } else {
+                    handlePauseCommand(downloadId, token, quotaExceeded.get(), scheduleClosed.get(), batteryLow.get())
+                }
             }
             return try {
                 val commit = publisher.commit(
@@ -1144,20 +1539,42 @@ class DownloadEngine @Inject constructor(
                         if (total > 0L) {
                             aggregator.reportPublishProgress(downloadId, copied.toFloat() / total.toFloat())
                         }
-                    }
+                    },
+                    shouldContinue = publishShouldContinue
                 )
                 when (commit) {
                     is AppResult.Success -> {
-                        staging.delete(downloadId)
-                        credentialStore.purge(downloadId)
-                        markComplete(downloadId, commit.value, computedHash)
-                        Result.COMPLETED
+                        val completed = markComplete(downloadId, token, commit.value, computedHash)
+                        if (completed) {
+                            staging.delete(downloadId)
+                            credentialStore.purge(downloadId)
+                            Result.COMPLETED
+                        } else {
+                            publisher.cleanupInterrupted(commit.value)
+                            downloadDao.updateFinalizationForLease(downloadId, token, FinalizationState.STAGED, null, null)
+                            val currentOwner = downloadDao.getById(downloadId)?.ownerToken
+                            if (leaseLost.get() || (currentOwner != null && currentOwner != token)) {
+                                leaseLost.set(true)
+                                Result.LOST_LEASE
+                            } else {
+                                handlePauseCommand(downloadId, token, quotaExceeded.get(), scheduleClosed.get(), batteryLow.get())
+                            }
+                        }
                     }
                     is AppResult.Failure -> {
                         publisher.cleanupInterrupted(plan.targetUri)
-                        downloadDao.updateFinalization(downloadId, FinalizationState.STAGED, null, null)
-                        fail(downloadId, commit.error, entity.retryCount, appSettings)
-                        Result.FAILED
+                        downloadDao.updateFinalizationForLease(downloadId, token, FinalizationState.STAGED, null, null)
+                        when {
+                            leaseLost.get() -> Result.LOST_LEASE
+                            commit.error.code == "publish_aborted" ||
+                                    !publishShouldContinue() ||
+                                    isStopPendingInDb(downloadId) ->
+                                handlePauseCommand(downloadId, token, quotaExceeded.get(), scheduleClosed.get(), batteryLow.get())
+                            else -> {
+                                fail(downloadId, commit.error, entity.retryCount, appSettings, token)
+                                Result.FAILED
+                            }
+                        }
                     }
                 }
             } finally {
@@ -1167,6 +1584,7 @@ class DownloadEngine @Inject constructor(
             taggedTempFile?.let { runCatching { it.delete() } }
         }
     }
+
     private fun publishToPrivateStorage(
         stagingFile: File,
         entity: DownloadEntity,
@@ -1178,15 +1596,28 @@ class DownloadEngine @Inject constructor(
             ?: return AppResult.Failure(
                 AppError(ErrorClass.STORAGE, "name_skip", "A file with this name already exists.")
             )
-        if (targetFile.exists() && appSettings.duplicateFilePolicy == DuplicatePolicy.OVERWRITE) {
-            targetFile.delete()
-        }
-        if (stagingFile.renameTo(targetFile)) {
-            return AppResult.Success(targetFile)
-        }
-        return runCatching {
+        var backupFile: File? = null
+        val tempFile = File(targetDir, ".udm_tmp_${System.currentTimeMillis()}_${targetFile.name}")
+        return try {
+            val needBackup = targetFile.exists() && appSettings.duplicateFilePolicy == DuplicatePolicy.OVERWRITE
+            if (needBackup) {
+                val bak = File(targetDir, ".udm_bak_${System.currentTimeMillis()}_${targetFile.name}")
+                runCatching { bak.delete() }
+                if (targetFile.renameTo(bak)) {
+                    backupFile = bak
+                } else {
+                    return AppResult.Failure(
+                        AppError(ErrorClass.STORAGE, "commit_failed", "Could not finish saving the file.")
+                    )
+                }
+            }
+            if (stagingFile.renameTo(targetFile)) {
+                backupFile?.let { runCatching { it.delete() } }
+                return AppResult.Success(targetFile)
+            }
+            runCatching { tempFile.delete() }
             FileInputStream(stagingFile).channel.use { src ->
-                FileOutputStream(targetFile).channel.use { dst ->
+                FileOutputStream(tempFile).channel.use { dst ->
                     val size = src.size()
                     var pos = 0L
                     while (pos < size) {
@@ -1194,18 +1625,32 @@ class DownloadEngine @Inject constructor(
                         if (n <= 0L) break
                         pos += n
                     }
+                    if (pos != size) {
+                        throw IOException("Incomplete private storage transfer: $pos/$size")
+                    }
                     dst.force(false)
                 }
             }
-            stagingFile.delete()
+            if (!tempFile.renameTo(targetFile)) {
+                throw IOException("Could not move private staging copy into place")
+            }
+            backupFile?.let { runCatching { it.delete() } }
+            runCatching { stagingFile.delete() }
             AppResult.Success(targetFile)
-        }.getOrElse {
-            runCatching { targetFile.delete() }
+        } catch (_: Throwable) {
+            runCatching { tempFile.delete() }
+            if (backupFile != null && backupFile.exists()) {
+                runCatching { targetFile.delete() }
+                runCatching { backupFile.renameTo(targetFile) }
+            } else {
+                runCatching { targetFile.delete() }
+            }
             AppResult.Failure(
                 AppError(ErrorClass.STORAGE, "commit_failed", "Could not finish saving the file.")
             )
         }
     }
+
     private fun resolvePrivateTargetFile(dir: File, safeName: String, policy: DuplicatePolicy): File? {
         val baseDir = dir.canonicalFile
         val initial = File(baseDir, safeName).canonicalFile
@@ -1225,14 +1670,22 @@ class DownloadEngine @Inject constructor(
             }
         }
     }
-    private suspend fun markComplete(downloadId: Long, uri: String, actualSha256: String?) {
-        segmentDao.deleteForDownload(downloadId)
-        downloadDao.updateFinalization(downloadId, FinalizationState.PUBLISHED, uri, null)
-        val applied = downloadDao.casToCompleted(downloadId, System.currentTimeMillis(), actualSha256)
+
+    private suspend fun markComplete(downloadId: Long, token: String, uri: String, actualSha256: String?): Boolean {
+        val applied = downloadDao.casToCompletedPublishedForLease(
+            id = downloadId,
+            token = token,
+            finishedAt = System.currentTimeMillis(),
+            actualSha256 = actualSha256,
+            publishTargetUri = uri
+        )
         if (applied > 0) {
+            segmentDao.deleteForDownload(downloadId)
             logEvent(downloadId, EventLogWriter.EventType.COMPLETED)
             notifyCompletionAlert()
+            return true
         }
+        return false
     }
 
     private suspend fun notifyCompletionAlert() {
@@ -1249,14 +1702,18 @@ class DownloadEngine @Inject constructor(
 
     private suspend fun handlePauseCommand(
         downloadId: Long,
+        token: String,
         pausedByQuota: Boolean = false,
         pausedBySchedule: Boolean = false,
         pausedByBattery: Boolean = false
     ): Result {
         val entity = downloadDao.getById(downloadId) ?: return Result.SKIPPED
+        if (entity.ownerToken != null && entity.ownerToken != token) {
+            return Result.LOST_LEASE
+        }
         return when {
             entity.requestedAction == RequestedAction.CANCEL || entity.status == DownloadStatus.CANCELLED -> {
-                finishCancelled(downloadId)
+                finishCancelled(downloadId, token)
                 Result.CANCELLED
             }
             entity.requestedAction == RequestedAction.PAUSE -> {
@@ -1265,41 +1722,44 @@ class DownloadEngine @Inject constructor(
                 } else {
                     PauseReason.USER
                 }
-                pauseFrom(downloadId, entity.status, reason)
+                pauseFrom(downloadId, entity.status, reason, token)
                 Result.PAUSED
             }
             pausedByQuota || dataQuotaManager.isExceededForCurrentNetwork() -> {
-                pauseFrom(downloadId, entity.status, PauseReason.QUOTA_EXCEEDED)
+                pauseFrom(downloadId, entity.status, PauseReason.QUOTA_EXCEEDED, token)
                 logEvent(downloadId, EventLogWriter.EventType.QUOTA_DEFERRED)
                 Result.PAUSED
             }
             !entity.manualOverride && (pausedBySchedule || !smartScheduleController.isAllowedNow()) -> {
-                pauseFrom(downloadId, entity.status, PauseReason.SCHEDULE_WINDOW)
+                pauseFrom(downloadId, entity.status, PauseReason.SCHEDULE_WINDOW, token)
                 Result.PAUSED
             }
             pausedByBattery || batteryGuard.belowThreshold.value -> {
-                pauseFrom(downloadId, entity.status, PauseReason.BATTERY)
+                pauseFrom(downloadId, entity.status, PauseReason.BATTERY, token)
                 Result.PAUSED
             }
             else -> {
-                pauseFrom(downloadId, entity.status, PauseReason.USER)
+                pauseFrom(downloadId, entity.status, PauseReason.USER, token)
                 Result.PAUSED
             }
         }
     }
 
-    private suspend fun pauseFrom(downloadId: Long, currentStatus: DownloadStatus, reason: PauseReason) {
-        aggregator.finalizeAndRemove(downloadId)
+    private suspend fun pauseFrom(downloadId: Long, currentStatus: DownloadStatus, reason: PauseReason, token: String) {
         val latest = downloadDao.getById(downloadId)
+        if (latest != null && latest.ownerToken != null && latest.ownerToken != token) {
+            return
+        }
+        aggregator.finalizeAndRemove(downloadId)
         if (latest != null) {
             if (latest.requestedAction == RequestedAction.CANCEL || latest.status == DownloadStatus.CANCELLED) {
-                finishCancelled(downloadId)
+                finishCancelled(downloadId, token)
                 return
             }
             if (!latest.status.isTerminal && latest.status != DownloadStatus.PAUSED) {
-                val updated = downloadDao.casStatus(downloadId, latest.status, DownloadStatus.PAUSED, reason)
+                val updated = downloadDao.casStatusForLease(downloadId, latest.status, DownloadStatus.PAUSED, reason, token)
                 if (updated == 0) {
-                    downloadDao.casStatus(downloadId, currentStatus, DownloadStatus.PAUSED, reason)
+                    downloadDao.casStatusForLease(downloadId, currentStatus, DownloadStatus.PAUSED, reason, token)
                 }
             }
         }
@@ -1307,37 +1767,48 @@ class DownloadEngine @Inject constructor(
         logEvent(downloadId, EventLogWriter.EventType.PAUSED)
     }
 
-    private suspend fun finishCancelled(downloadId: Long) {
-        aggregator.finalizeAndRemove(downloadId)
-        segmentDao.deleteForDownload(downloadId)
-        torrentDao.getByDownloadId(downloadId)?.let { task ->
-            torrentSessionManager.removeHandle(task.infoHash)
-            torrentSessionManager.clearLiveState(downloadId)
-            torrentDao.updatePhase(downloadId, TorrentPhase.CANCELLED.name, System.currentTimeMillis())
+    private suspend fun finishCancelled(downloadId: Long, token: String) {
+        val latest = downloadDao.getById(downloadId)
+        if (latest != null && latest.ownerToken != null && latest.ownerToken != token) {
+            return
         }
-        staging.delete(downloadId)
-        staging.deleteTorrentMeta(downloadId)
-        credentialStore.purge(downloadId)
-        downloadDao.casToFailed(
-            downloadId, DownloadStatus.CANCELLED, null, null,
+        val applied = downloadDao.casToFailedForLease(
+            downloadId, token, DownloadStatus.CANCELLED, null, null,
             System.currentTimeMillis(), 0, null
         )
-        downloadDao.clearHandledAction(downloadId, RequestedAction.CANCEL)
-        logEvent(downloadId, EventLogWriter.EventType.CANCELLED)
+        if (applied > 0 || latest == null || latest.status == DownloadStatus.CANCELLED) {
+            aggregator.finalizeAndRemove(downloadId)
+            segmentDao.deleteForDownload(downloadId)
+            torrentDao.getByDownloadId(downloadId)?.let { task ->
+                torrentSessionManager.removeHandle(task.infoHash)
+                torrentSessionManager.clearLiveState(downloadId)
+                torrentDao.updatePhase(downloadId, TorrentPhase.CANCELLED.name, System.currentTimeMillis())
+            }
+            staging.delete(downloadId)
+            staging.deleteTorrentMeta(downloadId)
+            credentialStore.purge(downloadId)
+            downloadDao.clearHandledAction(downloadId, RequestedAction.CANCEL)
+            logEvent(downloadId, EventLogWriter.EventType.CANCELLED)
+        }
     }
 
-    private suspend fun fail(downloadId: Long, error: AppError, attempt: Int, appSettings: AppSettings) {
+    private suspend fun fail(downloadId: Long, error: AppError, attempt: Int, appSettings: AppSettings, token: String) {
+        val latest = downloadDao.getById(downloadId)
+        if (latest != null && latest.ownerToken != null && latest.ownerToken != token) {
+            return
+        }
         aggregator.finalizeAndRemove(downloadId)
         val policy = RetryPolicy(appSettings.retryMaxAttempts, appSettings.retryBackoffBaseSeconds)
         val willRetry = policy.isRetryable(error.errorClass, attempt)
         val delayMillis = if (willRetry) policy.nextDelayMillis(attempt) else 0L
         val nextRetryAt = if (willRetry) System.currentTimeMillis() + delayMillis else null
         val targetStatus = if (willRetry) DownloadStatus.QUEUED else DownloadStatus.FAILED
-        downloadDao.casToFailed(
-            downloadId, targetStatus, error.code, error.errorClass,
+        val applied = downloadDao.casToFailedForLease(
+            downloadId, token, targetStatus, error.code, error.errorClass,
             if (willRetry) null else System.currentTimeMillis(),
             if (willRetry) attempt + 1 else attempt, nextRetryAt
         )
+        if (applied == 0) return
         if (!willRetry) {
             credentialStore.purge(downloadId)
         } else if (delayMillis > 0L) {
@@ -1357,6 +1828,7 @@ class DownloadEngine @Inject constructor(
             errorClass = error.errorClass
         )
     }
+
     private suspend fun probe(
         entity: DownloadEntity,
         appSettings: AppSettings,
@@ -1421,6 +1893,7 @@ class DownloadEngine @Inject constructor(
 
     private suspend fun buildHeaders(downloadId: Long, requestUrl: String): Map<String, String> =
         headerProvider.headersFor(downloadId, requestUrl)
+
     private suspend fun logEvent(
         downloadId: Long,
         event: EventLogWriter.EventType,
@@ -1481,7 +1954,10 @@ class StartupReconciler @Inject constructor(
     private val staging: StagingManager,
     private val publisher: Publisher
 ) {
-    companion object { private const val TAG = "Reconciler" }
+    companion object {
+        private const val TAG = "Reconciler"
+        private const val ORPHAN_GRACE_MS = 60_000L
+    }
 
     @Volatile
     private var coldStartReconciled = false
@@ -1525,15 +2001,24 @@ class StartupReconciler @Inject constructor(
                 RedactingLogger.d(TAG, "Recovered stale VERIFYING download ${entity.id}")
             }
         }
-
         downloadDao.findStalePublishing(staleBefore).forEach { entity ->
-            val paused = downloadDao.casStatusIfTokenMatches(
-                entity.id, DownloadStatus.PUBLISHING, DownloadStatus.PAUSED, PauseReason.SYSTEM, entity.ownerToken
-            )
-            if (paused > 0) {
+            if (entity.status == DownloadStatus.PUBLISHING) {
+                val paused = downloadDao.casStatusIfTokenMatches(
+                    entity.id, DownloadStatus.PUBLISHING, DownloadStatus.PAUSED, PauseReason.SYSTEM, entity.ownerToken
+                )
+                if (paused > 0) {
+                    publisher.cleanupInterrupted(entity.publishTargetUri)
+                    downloadDao.updateFinalization(entity.id, FinalizationState.STAGED, null, null)
+                    RedactingLogger.d(TAG, "Recovered stale PUBLISHING download ${entity.id}")
+                }
+            } else if (entity.finalizationState == FinalizationState.PUBLISHING &&
+                !entity.status.isTerminal &&
+                entity.status != DownloadStatus.ACTIVE &&
+                entity.status != DownloadStatus.VERIFYING
+            ) {
                 publisher.cleanupInterrupted(entity.publishTargetUri)
                 downloadDao.updateFinalization(entity.id, FinalizationState.STAGED, null, null)
-                RedactingLogger.d(TAG, "Recovered stale PUBLISHING download ${entity.id}")
+                RedactingLogger.d(TAG, "Cleaned stale PUBLISHING finalization for ${entity.id} (status=${entity.status})")
             }
         }
 
@@ -1576,9 +2061,29 @@ class StartupReconciler @Inject constructor(
                 }
             }
         }
-        staging.listOrphans(liveIds).forEach { file ->
-            if (file.delete()) RedactingLogger.d(TAG, "Deleted orphan staging file ${file.name}")
+
+        staging.listStagedFiles(liveIds).forEach { info ->
+            if (info.isOrphan) {
+                val recentlyModified = !isColdStart && (now - info.file.lastModified()) < ORPHAN_GRACE_MS
+                if (!recentlyModified && downloadDao.getById(info.downloadId) == null) {
+                    if (info.file.delete()) {
+                        RedactingLogger.d(TAG, "Deleted orphan staging file ${info.file.name}")
+                    }
+                }
+            } else {
+                val row = downloadDao.getById(info.downloadId)
+                val shouldCleanCompleted = row != null &&
+                        row.status == DownloadStatus.COMPLETED &&
+                        !row.publishTargetUri.isNullOrBlank() &&
+                        row.publishTargetUri != info.file.toURI().toString()
+                val shouldCleanCancelled = row != null && row.status == DownloadStatus.CANCELLED
+                if (shouldCleanCompleted || shouldCleanCancelled) {
+                    staging.delete(info.downloadId)
+                    RedactingLogger.d(TAG, "Cleaned leftover staging file ${info.file.name} (${row?.status})")
+                }
+            }
         }
+
         staging.listOrphanHlsArtifacts(liveIds).forEach { artifact ->
             if (artifact.deleteRecursively()) RedactingLogger.d(TAG, "Deleted orphan HLS artifact ${artifact.name}")
         }

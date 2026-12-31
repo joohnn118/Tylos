@@ -974,11 +974,14 @@ class DownloadRepository @Inject constructor(
     }
 
     fun observeRecoveryItems(): Flow<List<DownloadEntity>> = dao.observeRecoveryItems()
-
     fun observeDistinctCategories(): Flow<List<FileCategory>> = dao.observeDistinctCategories()
 
     suspend fun retry(id: Long, manualOverride: Boolean = true) {
-        if (dao.requestRetry(id, manualOverride) > 0) hostLauncher.ensureHostRunning()
+        if (dao.requestRetry(id, manualOverride) > 0) {
+            hostLauncher.ensureHostRunning()
+        } else if (dao.getById(id)?.status == DownloadStatus.QUEUED) {
+            hostLauncher.ensureHostRunning()
+        }
     }
 
     suspend fun refreshUrl(id: Long, newUrl: String, newHost: String, newPath: String) {
