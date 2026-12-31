@@ -56,6 +56,7 @@ import com.udm.R
 import com.udm.archive.ArchivePreviewSheet
 import com.udm.archive.ArchiveViewModel
 import com.udm.capture.ShareIntentParser
+import com.udm.common.BidiText
 import com.udm.common.ContextLocale
 import com.udm.common.LocaleNumbers
 import com.udm.designsystem.ThemeTokens
@@ -84,10 +85,16 @@ fun TylosAppRoot(
     val statusBanner by viewModel.statusBanner.collectAsState()
     val queueStats by viewModel.downloadsQueueStats.collectAsState()
     val clipboardSuggestion by viewModel.clipboardSuggestion.collectAsState()
+    val updateBannerVersion by viewModel.updateBannerVersion.collectAsState()
     var selectedRoute by rememberSaveable { mutableIntStateOf(0) }
+    var focusUpdateToken by rememberSaveable { mutableIntStateOf(0) }
     var dialogInitialUrl by rememberSaveable { mutableStateOf<String?>(null) }
     var dialogSuggestedName by rememberSaveable { mutableStateOf("") }
     var bulkInitialText by rememberSaveable { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(Unit) {
+        viewModel.checkForAppUpdateSilently()
+    }
 
     val safeRoute = selectedRoute.coerceIn(0, 2)
     LaunchedEffect(selectedRoute) {
@@ -267,6 +274,75 @@ fun TylosAppRoot(
                                 }
                             }
                         }
+                    } else if (updateBannerVersion != null && safeRoute == 0) {
+                        val latestVersion = updateBannerVersion!!
+                        Surface(
+                            color = primaryAccent.copy(alpha = 0.09f),
+                            border = BorderStroke(1.dp, primaryAccent.copy(alpha = 0.24f)),
+                            shape = RoundedCornerShape(bottomStart = 14.dp, bottomEnd = 14.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .statusBarsPadding()
+                                    .padding(horizontal = 14.dp, vertical = 4.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable {
+                                            viewModel.onUpdateBannerOpened(latestVersion)
+                                            focusUpdateToken++
+                                            selectedRoute = 2
+                                        }
+                                        .padding(horizontal = 4.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(7.dp)
+                                            .clip(CircleShape)
+                                            .background(primaryAccent)
+                                    )
+                                    Text(
+                                        text = stringResource(
+                                            R.string.update_banner_available,
+                                            BidiText.ltr(latestVersion)
+                                        ),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.update_banner_action),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = primaryAccent,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { viewModel.dismissUpdateBanner(latestVersion) },
+                                    modifier = Modifier.size(30.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = stringResource(R.string.action_dismiss),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             ) { innerPadding ->
@@ -303,7 +379,9 @@ fun TylosAppRoot(
                         )
                         else -> ToolsAndFilesScreen(
                             viewModel = viewModel,
-                            onPreviewArchive = { archiveViewModel.openForDownload(it) }
+                            onPreviewArchive = { archiveViewModel.openForDownload(it) },
+                            focusUpdateToken = focusUpdateToken,
+                            onConsumedFocusUpdate = { focusUpdateToken = 0 }
                         )
                     }
                 }

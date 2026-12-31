@@ -156,10 +156,90 @@ class TylosViewModel @Inject constructor(
     private val _proxyTestState = MutableStateFlow<ProxyTestUiState>(ProxyTestUiState.Idle)
     val proxyTestState: StateFlow<ProxyTestUiState> = _proxyTestState.asStateFlow()
     private var proxyTestJob: Job? = null
+    private companion object {
+        const val UPDATE_CHECK_INTERVAL_MS = 24L * 60L * 60L * 1000L
+        const val SILENT_UPDATE_TIMEOUT_SEC = 8L
+        const val SILENT_UPDATE_START_DELAY_MS = 1_200L
+    }
 
     private val _appUpdateState = MutableStateFlow<AppUpdateUiState>(AppUpdateUiState.Idle)
     val appUpdateState: StateFlow<AppUpdateUiState> = _appUpdateState.asStateFlow()
+    private val _updateBannerVersion = MutableStateFlow<String?>(null)
+    val updateBannerVersion: StateFlow<String?> = _updateBannerVersion.asStateFlow()
     private var appUpdateJob: Job? = null
+    private var silentUpdateCheckStarted = false
+
+    fun checkForAppUpdateSilently() {
+        if (silentUpdateCheckStarted) return
+        silentUpdateCheckStarted = true
+        viewModelScope.launch {
+            val initialSettings = settingsDataStore.settings.first()
+            val currentVersion = appUpdateChecker.currentVersionName()
+            val pending = initialSettings.pendingUpdateVersion.trim()
+            if (pending.isNotEmpty()) {
+                if (AppUpdateChecker.isNewerVersion(pending, currentVersion) &&
+                    !pending.equals(initialSettings.dismissedUpdateVersion, ignoreCase = true)
+                ) {
+                    _updateBannerVersion.value = pending
+                } else {
+                    settingsDataStore.setPendingUpdateVersion("")
+                }
+            }
+
+            delay(SILENT_UPDATE_START_DELAY_MS)
+            val currentSettings = settingsDataStore.settings.first()
+            val now = System.currentTimeMillis()
+            if (currentSettings.lastUpdateCheckAtMs > 0L &&
+                now - currentSettings.lastUpdateCheckAtMs < UPDATE_CHECK_INTERVAL_MS
+            ) {
+                return@launch
+            }
+            when (val result = appUpdateChecker.checkLatestRelease(timeoutSeconds = SILENT_UPDATE_TIMEOUT_SEC)) {
+                is AppUpdateCheckResult.UpToDate -> {
+                    settingsDataStore.setLastUpdateCheckAt(now)
+                    settingsDataStore.setPendingUpdateVersion("")
+                    _updateBannerVersion.value = null
+                }
+                is AppUpdateCheckResult.UpdateAvailable -> {
+                    settingsDataStore.setLastUpdateCheckAt(now)
+                    if (_appUpdateState.value is AppUpdateUiState.Idle) {
+                        _appUpdateState.value = AppUpdateUiState.Available(
+                            latestVersion = result.latestVersion,
+                            releaseNotes = result.releaseNotes,
+                            apkUrl = result.apkUrl,
+                            apkFileName = result.apkFileName,
+                            apkSizeBytes = result.apkSizeBytes,
+                            releasePageUrl = result.releasePageUrl
+                        )
+                    }
+                    val latestDismissed = settingsDataStore.settings.first().dismissedUpdateVersion
+                    if (!result.latestVersion.equals(latestDismissed, ignoreCase = true)) {
+                        settingsDataStore.setPendingUpdateVersion(result.latestVersion)
+                        _updateBannerVersion.value = result.latestVersion
+                    } else {
+                        settingsDataStore.setPendingUpdateVersion("")
+                    }
+                }
+                AppUpdateCheckResult.NotConfigured,
+                is AppUpdateCheckResult.Failed -> Unit
+            }
+        }
+    }
+
+    fun dismissUpdateBanner(version: String) {
+        _updateBannerVersion.value = null
+        viewModelScope.launch(dispatchers.io) {
+            settingsDataStore.setDismissedUpdateVersion(version)
+            settingsDataStore.setPendingUpdateVersion("")
+        }
+    }
+
+    fun onUpdateBannerOpened(version: String) {
+        dismissUpdateBanner(version)
+        if (_appUpdateState.value is AppUpdateUiState.Idle || _appUpdateState.value is AppUpdateUiState.Error) {
+            checkForAppUpdate()
+        }
+    }
 
     fun checkForAppUpdate() {
         appUpdateJob?.cancel()
@@ -167,9 +247,16 @@ class TylosViewModel @Inject constructor(
         appUpdateJob = viewModelScope.launch {
             when (val result = appUpdateChecker.checkLatestRelease()) {
                 is AppUpdateCheckResult.UpToDate -> {
+                    settingsDataStore.setLastUpdateCheckAt(System.currentTimeMillis())
+                    settingsDataStore.setPendingUpdateVersion("")
+                    _updateBannerVersion.value = null
                     _appUpdateState.value = AppUpdateUiState.UpToDate(result.currentVersion)
                 }
                 is AppUpdateCheckResult.UpdateAvailable -> {
+                    settingsDataStore.setLastUpdateCheckAt(System.currentTimeMillis())
+                    _updateBannerVersion.value = null
+                    settingsDataStore.setPendingUpdateVersion("")
+                    settingsDataStore.setDismissedUpdateVersion(result.latestVersion)
                     _appUpdateState.value = AppUpdateUiState.Available(
                         latestVersion = result.latestVersion,
                         releaseNotes = result.releaseNotes,

@@ -885,6 +885,8 @@
     <string name="update_download_started">دانلود نسخه جدید آغاز شد.</string>
     <string name="update_repo_not_configured">ابتدا آدرس ریپوزیتوری گیتهاب را در AppUpdateChecker.kt وارد کنید.</string>
     <string name="update_check_failed">بررسی آپدیت ناموفق بود (%1$s).</string>
+    <string name="update_banner_available">نسخه جدید %1$s آماده است</string>
+    <string name="update_banner_action">مشاهده</string>
     <string name="analytics_range_today">امروز</string>
     <string name="analytics_range_7d">۷ روز</string>
     <string name="analytics_range_30d">۳۰ روز</string>

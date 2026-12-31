@@ -44,6 +44,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -179,6 +180,7 @@ import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.android.EntryPointAccessors
 import dagger.hilt.components.SingletonComponent
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -203,10 +205,17 @@ fun BrowserScreen(
 @Composable
 fun ToolsAndFilesScreen(
     viewModel: TylosViewModel,
-    onPreviewArchive: (DownloadEntity) -> Unit = {}
+    onPreviewArchive: (DownloadEntity) -> Unit = {},
+    focusUpdateToken: Int = 0,
+    onConsumedFocusUpdate: () -> Unit = {}
 ) {
     var subTab by rememberSaveable { mutableIntStateOf(0) }
     val safeTab = subTab.coerceIn(0, 2)
+    LaunchedEffect(focusUpdateToken) {
+        if (focusUpdateToken > 0) {
+            subTab = 0
+        }
+    }
     val tabs = listOf(
         stringResource(R.string.tab_preferences),
         stringResource(R.string.tab_theme_studio),
@@ -218,7 +227,6 @@ fun ToolsAndFilesScreen(
     val primary = MaterialTheme.colorScheme.primary
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // Bento 3-Tab Segmented Bar (Matched with Floating Dock B)
         Surface(
             shape = barShape,
             color = MaterialTheme.colorScheme.surface,
@@ -284,7 +292,11 @@ fun ToolsAndFilesScreen(
             }
         }
         when (safeTab) {
-            0 -> SettingsSection(viewModel)
+            0 -> SettingsSection(
+                viewModel = viewModel,
+                focusUpdateToken = focusUpdateToken,
+                onConsumedFocusUpdate = onConsumedFocusUpdate
+            )
             1 -> ThemeStudioSection(viewModel)
             else -> AnalyticsSection(viewModel)
         }
@@ -1583,9 +1595,12 @@ private fun FullHsvColorPicker(
         }
     }
 }
-
 @Composable
-private fun SettingsSection(viewModel: TylosViewModel) {
+private fun SettingsSection(
+    viewModel: TylosViewModel,
+    focusUpdateToken: Int = 0,
+    onConsumedFocusUpdate: () -> Unit = {}
+) {
     val context = LocalContext.current
     val isFa = ContextLocale.of(context).language == "fa"
     val settings by viewModel.settings.collectAsState()
@@ -1648,6 +1663,17 @@ private fun SettingsSection(viewModel: TylosViewModel) {
         BrowserSearchEngine.fromId(settings.defaultSearchEngine)
     }
     var expandedGroup by rememberSaveable { mutableStateOf<String?>("storage") }
+    val listState = rememberLazyListState()
+    LaunchedEffect(focusUpdateToken) {
+        if (focusUpdateToken > 0) {
+            expandedGroup = "general"
+            delay(80)
+            listState.animateScrollToItem(5)
+            delay(300)
+            listState.animateScrollToItem(5)
+            onConsumedFocusUpdate()
+        }
+    }
     val supportsPublicDownloads = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
     val storageSubtitle = destinationSummary ?: if (supportsPublicDownloads) {
         stringResource(R.string.settings_destination_default_public)
@@ -1722,11 +1748,11 @@ private fun SettingsSection(viewModel: TylosViewModel) {
     val generalSubtitle = "$languageLabel • ${currentEngine.label}"
 
     LazyColumn(
+        state = listState,
         modifier = Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(10.dp),
         contentPadding = PaddingValues(16.dp)
     ) {
-        // 1. Storage & Organization
         item(key = "group_storage") {
             SettingsCategoryAccordion(
                 title = stringResource(R.string.settings_group_storage),
@@ -2498,6 +2524,9 @@ private fun SettingsSection(viewModel: TylosViewModel) {
                 DiagnosticsCard(settings = settings)
                 AboutCard(viewModel = viewModel)
             }
+        }
+        item(key = "settings_bottom_anchor") {
+            Spacer(Modifier.height(1.dp))
         }
     }
 

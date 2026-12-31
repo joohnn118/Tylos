@@ -902,6 +902,8 @@
     <string name="update_download_started">Update added to downloads.</string>
     <string name="update_repo_not_configured">Set your GitHub repository in AppUpdateChecker.kt first.</string>
     <string name="update_check_failed">Update check failed (%1$s).</string>
+    <string name="update_banner_available">Update %1$s available</string>
+    <string name="update_banner_action">View</string>
     <string name="analytics_range_today">Today</string>
     <string name="analytics_range_7d">7 days</string>
     <string name="analytics_range_30d">30 days</string>

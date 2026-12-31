@@ -128,7 +128,10 @@ data class AppSettings(
     val completionSoundEnabled: Boolean = false,
     val completionVibrateEnabled: Boolean = false,
     val analyticsResetAtMs: Long = 0L,
-    val groupRelatedDownloads: Boolean = false
+    val groupRelatedDownloads: Boolean = false,
+    val lastUpdateCheckAtMs: Long = 0L,
+    val dismissedUpdateVersion: String = "",
+    val pendingUpdateVersion: String = ""
 ) {
     companion object {
         const val DEFAULT_WIFI_CAP_BYTES = 5L * 1024L * 1024L * 1024L
@@ -239,6 +242,9 @@ class SettingsDataStore @Inject constructor(
         val COMPLETION_VIBRATE_ENABLED = booleanPreferencesKey("completion_vibrate_enabled")
         val ANALYTICS_RESET_AT = longPreferencesKey("analytics_reset_at")
         val GROUP_RELATED_DOWNLOADS = booleanPreferencesKey("group_related_downloads")
+        val LAST_UPDATE_CHECK_AT = longPreferencesKey("last_update_check_at")
+        val DISMISSED_UPDATE_VERSION = stringPreferencesKey("dismissed_update_version")
+        val PENDING_UPDATE_VERSION = stringPreferencesKey("pending_update_version")
     }
     data class FgsQuota(val windowStart: Long, val runtimeMs24h: Long)
 
@@ -343,10 +349,12 @@ class SettingsDataStore @Inject constructor(
             completionSoundEnabled = p[Keys.COMPLETION_SOUND_ENABLED] ?: false,
             completionVibrateEnabled = p[Keys.COMPLETION_VIBRATE_ENABLED] ?: false,
             analyticsResetAtMs = (p[Keys.ANALYTICS_RESET_AT] ?: 0L).coerceAtLeast(0L),
-            groupRelatedDownloads = p[Keys.GROUP_RELATED_DOWNLOADS] ?: false
+            groupRelatedDownloads = p[Keys.GROUP_RELATED_DOWNLOADS] ?: false,
+            lastUpdateCheckAtMs = (p[Keys.LAST_UPDATE_CHECK_AT] ?: 0L).coerceAtLeast(0L),
+            dismissedUpdateVersion = p[Keys.DISMISSED_UPDATE_VERSION].orEmpty(),
+            pendingUpdateVersion = p[Keys.PENDING_UPDATE_VERSION].orEmpty()
         )
     }
-    // Tylos Browser 2.0
     suspend fun setBrowserBarPosition(position: String) = edit {
         it[Keys.BROWSER_BAR_POSITION] = position
     }
@@ -570,8 +578,25 @@ class SettingsDataStore @Inject constructor(
     suspend fun resetAutoRenameCounter() = edit { it[Keys.AUTO_RENAME_COUNTER] = 1 }
     suspend fun setFolderRoutingEnabled(enabled: Boolean) = edit { it[Keys.FOLDER_ROUTING_ENABLED] = enabled }
     suspend fun setGroupRelatedDownloads(enabled: Boolean) = edit { it[Keys.GROUP_RELATED_DOWNLOADS] = enabled }
-
-    // Data Cap Manager (separate Wi-Fi & Cellular caps)
+    suspend fun setLastUpdateCheckAt(epochMs: Long) = edit {
+        it[Keys.LAST_UPDATE_CHECK_AT] = epochMs.coerceAtLeast(0L)
+    }
+    suspend fun setDismissedUpdateVersion(version: String) = edit {
+        val cleaned = version.trim()
+        if (cleaned.isEmpty()) {
+            it.remove(Keys.DISMISSED_UPDATE_VERSION)
+        } else {
+            it[Keys.DISMISSED_UPDATE_VERSION] = cleaned
+        }
+    }
+    suspend fun setPendingUpdateVersion(version: String) = edit {
+        val cleaned = version.trim()
+        if (cleaned.isEmpty()) {
+            it.remove(Keys.PENDING_UPDATE_VERSION)
+        } else {
+            it[Keys.PENDING_UPDATE_VERSION] = cleaned
+        }
+    }
     suspend fun setWifiCapEnabled(enabled: Boolean) = edit { it[Keys.WIFI_CAP_ENABLED] = enabled }
     suspend fun setWifiCapBytes(bytes: Long) = edit { it[Keys.WIFI_CAP_BYTES] = bytes.coerceAtLeast(0L) }
     suspend fun setCellularCapEnabled(enabled: Boolean) = edit { it[Keys.CELLULAR_CAP_ENABLED] = enabled }
